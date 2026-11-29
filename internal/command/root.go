@@ -1223,7 +1223,7 @@ func (o *rootOptions) initContainer(ctx context.Context, resolved *config.Resolv
 
 	// Check if Control Socket active in hostContext (nested execution)
 	if resolved.HostContext != nil && resolved.HostContext.ControlSocket != "" {
-		ctrlPath := resolved.HostContext.ControlSocket
+		ctrlPath := controlSocketDialPath(resolved.HostContext)
 		o.logger.Debug("Nested execution detected: connecting to Control Socket at %s", ctrlPath)
 		client, connErr := controlsocket.Connect(ctx, ctrlPath)
 		if connErr != nil {
@@ -1686,7 +1686,7 @@ intended for the subcommand.`,
 					containerConfig.Mounts = append(containerConfig.Mounts, container.Mount{
 						Type:     "bind",
 						Source:   hostSocketPath,
-						Target:   "/run/cderun/cderun.sock",
+						Target:   controlSocketMountPath,
 						ReadOnly: false,
 					})
 				}

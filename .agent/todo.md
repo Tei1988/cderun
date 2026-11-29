@@ -116,6 +116,7 @@ AI 開発エージェントが個別タスクとして着手できるよう構�
 | T109 | Podman CLI アダプタと実バイナリテストを追加 | 機能/テスト | 中 | 中 | あり | - |
 | T110 | nerdctl CLI の非対話起動と標準出力・標準エラーの接続を修正 | バグ | 高 | 中 | - | - |
 | T111 | nerdctl CLI のパイプ入力と対話起動を修正 | バグ | 高 | 中 | - | - |
+| T112 | nerdctl の再起動時に Attach 対象タスクの終了コードを保持 | バグ | 高 | 中 | - | - |
 
 ---
 
@@ -202,3 +203,11 @@ AI 開発エージェントが個別タスクとして着手できるよう構�
 - nerdctl v2.4.2 の [起動処理](https://github.com/containerd/nerdctl/blob/v2.4.2/pkg/containerutil/containerutil.go#L243-L259) と [ストリーム選択](https://github.com/containerd/nerdctl/blob/v2.4.2/pkg/taskutil/taskutil.go#L245-L255) では、`start --attach --interactive` でも TTY なしの stdin が対象に含まれない。
 - `nerdctl run --interactive` など、上流が stdin を接続する経路を実バイナリで確認する。その上で、コンテナ ID の追跡、EOF、終了コード、キャンセル時の削除を維持できる起動方法を実装する。
 - 完了条件: 実バイナリで、パイプのデータと EOF がコンテナに届き、コマンドの終了コードが返ることを確認する。TTY 実行とキャンセル後の後片付けも確認する。共通テストと CI への組み込みは T107 で行う。
+
+---
+
+## T112: nerdctl の再起動時に Attach 対象タスクの終了コードを保持
+
+- `nerdctl start --attach` は対象タスクの非ゼロ終了をエラーにするが、nerdctl v2.4.2 の [複数コンテナ向け処理](https://github.com/containerd/nerdctl/blob/v2.4.2/pkg/idutil/containerwalker/containerwalker.go#L77-L94) がエラーを文字列に集約する。その後の `nerdctl wait` はコンテナ ID から現在のタスクを引き直すため、再起動すると元の出力に対応する終了コードを取得できない場合がある。
+- 対象タスクの終了イベントまたは CLI が提供する機械可読な手段で、そのタスクの終了結果を取得する。ワークロードの stderr と nerdctl 本体の起動エラーを区別できることを検証する。
+- 完了条件: `on-failure` でタスクが再起動しても、最初に Attach したタスクの標準出力・標準エラーと終了コードが一致する。起動失敗は引き続き実行エラーとして報告する。

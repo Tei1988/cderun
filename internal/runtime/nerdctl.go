@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -563,20 +564,34 @@ func startNerdctlWithStreams(cmd *exec.Cmd, stdout, stderr io.Writer) (func() er
 		return nil, err
 	}
 	defer outWrite.Close() //nolint:errcheck
-	errRead, errWrite, err := os.Pipe()
-	if err != nil {
-		return nil, errors.Join(err, outRead.Close())
+	cmd.Stdout, cmd.Stderr = outWrite, outWrite
+	var errRead *os.File
+	if stdout == nil || !reflect.ValueOf(stdout).Comparable() || stdout != stderr {
+		var errWrite *os.File
+		errRead, errWrite, err = os.Pipe()
+		if err != nil {
+			return nil, errors.Join(err, outRead.Close())
+		}
+		defer errWrite.Close() //nolint:errcheck
+		cmd.Stderr = errWrite
 	}
-	defer errWrite.Close() //nolint:errcheck
-	cmd.Stdout, cmd.Stderr = outWrite, errWrite
 	if err := cmd.Start(); err != nil {
-		return nil, errors.Join(err, outRead.Close(), errRead.Close())
+		if errRead != nil {
+			err = errors.Join(err, errRead.Close())
+		}
+		return nil, errors.Join(err, outRead.Close())
 	}
 	results := make(chan error, 2)
 	go copyNerdctlStream(stdout, outRead, results)
-	go copyNerdctlStream(stderr, errRead, results)
+	if errRead != nil {
+		go copyNerdctlStream(stderr, errRead, results)
+	}
 	return func() error {
-		return errors.Join(<-results, <-results)
+		err := <-results
+		if errRead != nil {
+			err = errors.Join(err, <-results)
+		}
+		return err
 	}, nil
 }
 

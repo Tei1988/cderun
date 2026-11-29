@@ -73,3 +73,85 @@ func TestUnit_NerdctlAttachedStart_CanceledBeforeStart(t *testing.T) {
 	require.ErrorIs(t, <-attachDone, context.Canceled)
 	require.ErrorContains(t, rt.StartContainer(ctx, "canceled-id"), "nerdctl runtime is closed")
 }
+
+// See docs/features/multi-runtime-support.md under nerdctl (CLI-Based Engine).
+func TestUnit_NerdctlAttachedStart_ReattachAfterCancellation(t *testing.T) {
+	t.Parallel()
+
+	rt, err := NewNerdctlRuntime("")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, rt.Close()) })
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	attach := func() {
+		t.Helper()
+		attachCtx, cancelAttach := context.WithCancel(ctx)
+		defer cancelAttach()
+		ready := make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			done <- rt.AttachContainer(attachCtx, "retry-id", false, nil, nil, nil, ready)
+		}()
+		select {
+		case <-ready:
+		case err := <-done:
+			t.Fatalf("attachment failed before acknowledging readiness: %v", err)
+		case <-ctx.Done():
+			t.Fatal("attachment did not become ready")
+		}
+		cancelAttach()
+		require.ErrorIs(t, <-done, context.Canceled)
+	}
+	attach()
+	attach()
+}
+
+// See docs/features/multi-runtime-support.md under nerdctl (CLI-Based Engine).
+func TestUnit_NerdctlAttachedStart_ForceRemoveWithBlockedOutput(t *testing.T) {
+	t.Parallel()
+
+	execPath := filepath.Join(t.TempDir(), "nerdctl")
+	script := `#!/bin/sh
+case "$1" in
+    start) printf output ;;
+    inspect) echo exited ;;
+    rm) test "$2" = --force ;;
+    *) exit 1 ;;
+esac
+`
+	require.NoError(t, os.WriteFile(execPath, []byte(script), 0755))
+	rt, err := NewNerdctlRuntime("", WithNerdctlExecPath(execPath))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, rt.Close()) })
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	writer := blockedNerdctlWriter{writing: make(chan struct{}), release: make(chan struct{})}
+	defer close(writer.release)
+	ready := make(chan struct{})
+	go func() {
+		_ = rt.AttachContainer(ctx, "blocked-id", false, nil, writer, nil, ready)
+	}()
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		t.Fatal("attachment did not become ready")
+	}
+	require.NoError(t, rt.StartContainer(ctx, "blocked-id"))
+	select {
+	case <-writer.writing:
+	case <-ctx.Done():
+		t.Fatal("writer did not receive output")
+	}
+	require.NoError(t, rt.RemoveContainer(ctx, "blocked-id"))
+}
+
+type blockedNerdctlWriter struct {
+	writing chan struct{}
+	release chan struct{}
+}
+
+func (w blockedNerdctlWriter) Write(p []byte) (int, error) {
+	close(w.writing)
+	<-w.release
+	return len(p), nil
+}

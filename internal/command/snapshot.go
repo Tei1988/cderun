@@ -14,6 +14,16 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+const controlSocketMountPath = "/run/cderun/cderun.sock"
+
+func controlSocketDialPath(hostCtx *config.HostContext) string {
+	if hostCtx.Level > 0 && hostCtx.SnapshotDir != "" &&
+		hostCtx.ControlSocket == filepath.Join(hostCtx.SnapshotDir, "cderun.sock") {
+		return controlSocketMountPath
+	}
+	return hostCtx.ControlSocket
+}
+
 // createSnapshot creates a snapshot directory and returns (containerDir, hostDir, ctrlServer, error).
 // containerDir is the path inside the current container (used for file I/O and cleanup).
 // hostDir is the resolved host path (used as mount source for the next container).
