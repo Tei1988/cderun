@@ -110,7 +110,7 @@ AI 開発エージェントが個別タスクとして着手できるよう構�
 | T103 | `internal/runtime` のテストファイルリネームと重複削除 | クリーンアップ | 高 | 中 | - | DONE |
 | T104 | ネスト実行で `{{BASE_HOME}}` 由来のマウント source が OverlayFS upperdir で汚染される | バグ | 高 | 小 | あり | DONE |
 | T105 | 実ランタイムテストおよびコンフォーマンスハーネスのドキュメント更新 | ドキュメント | 中 | 小 | - | - |
-| T106 | 実ランタイムテストのソケット解決とコンテナ後片付けの修正 | バグ | 中 | 小 | - | - |
+| T106 | 実ランタイムテストのソケット解決とコンテナ後片付けの修正 | バグ | 中 | 小 | - | DONE |
 
 依存関係・統合の注意:
 
@@ -756,16 +756,6 @@ T101 と同じ（リネーム先行、重複削除は別 PR）。
 
 ---
 
-## T105: `feature_controlsocket_deadline_scenarios_test.go` におけるコンテキストキャンセルとデッドラインタイムアウトの競合
-
-- 種別: バグ / テスト堅牢性
-- 優先度: 中
-- 対象: `internal/runtime/controlsocket/feature_controlsocket_deadline_scenarios_test.go:60`
-- 現象: `WaitContainer_RPC_deadline_timeout` テストにおいて、クライアント側の watchdog による切断処理（`cancel()`）とフレーム内のデッドライン到達タイミングのわずかなジッターにより、ディスパッチャ側で観測されるエラーが `context.DeadlineExceeded` ではなく接続切断由来の `context.Canceled` になることがあり、`assert.ErrorIs(t, dispErr, context.DeadlineExceeded)` が稀に失敗する。
-- 対策方針: ディスパッチャ側で観測されるエラーについて、`errors.Is(dispErr, context.DeadlineExceeded) || errors.Is(dispErr, context.Canceled)` のいずれかを許容するか、テスト内のタイムアウト・デッドラインマージンを調整する。
-
----
-
 ## T103: `internal/runtime` のテストファイルリネームと重複削除
 
 - 種別: クリーンアップ
@@ -809,17 +799,3 @@ Task T20（実ランタイム接続テストハーネスと CI 実行の整備�
 
 - `docs/testing/conformance.md` および `docs/testing/runtime-tests.md` が更新されている
 - `make lint-md` および `make link-check` がパスする
-
----
-
-## T106: 実ランタイムテストのソケット解決とコンテナ後片付けの修正
-
-- 種別: バグ / テスト堅牢性
-- 優先度: 中
-- 対象: `internal/runtime/feature_runtime_live_conformance_test.go`、`internal/runtime/conformance_suite_test.go`
-
-### 完了条件
-
-- 明示した `CDERUN_SOCKET_PATH` を優先し、ファイルパスと `unix://` 付きの値のどちらでも同じソケットに接続する。
-- ソケット未指定時は CLI と同じ選択規則を使う。Podman のシステム用とユーザー用ソケットが両方存在する場合も、CLI とコンフォーマンステストが同じデーモンを選ぶ。
-- コンテナ作成後の失敗やスキップでも後片付けを実行し、削除に失敗した場合はコンテナ ID とエラーを報告する。ライフサイクル内で削除に成功した場合は二重削除を避ける。
