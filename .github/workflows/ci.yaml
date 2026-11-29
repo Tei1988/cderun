@@ -131,6 +131,28 @@ jobs:
         # The containerd client mounts snapshots locally to resolve image users.
         bash scripts/test-runtime.sh \
           -exec 'sudo --preserve-env=CI,CDERUN_ENGINE,CDERUN_NETWORK,CDERUN_SOCKET_PATH'
+    - name: Run nerdctl attached-start regression tests
+      env:
+        CDERUN_ENGINE: nerdctl
+      run: |
+        set -euo pipefail
+        nerdctl_version=2.4.2
+        archive="nerdctl-${nerdctl_version}-linux-amd64.tar.gz"
+        release="https://github.com/containerd/nerdctl/releases/download/v${nerdctl_version}"
+        install_dir="$(mktemp -d)"
+        (
+          cd "$install_dir"
+          curl -fsSLO "$release/SHA256SUMS"
+          curl -fsSLO "$release/$archive"
+          echo 'f84df0149caa9f2917c14b8431b0413d3d6b445e4739ff1b479ea533b7075cb7  SHA256SUMS' | sha256sum -c -
+          awk -v archive="$archive" '$2 == archive || $2 == "*" archive' SHA256SUMS | sha256sum -c -
+          tar -xzf "$archive" nerdctl
+          sudo install -m 0755 nerdctl /usr/local/bin/nerdctl
+        )
+        sudo /usr/local/bin/nerdctl --version
+        sudo timeout 15s /usr/local/bin/nerdctl --address "$CDERUN_SOCKET_PATH" info
+        go test -count=1 -tags=runtime -v -run '^TestRuntime_Nerdctl_AttachedStart$' \
+          -exec 'sudo --preserve-env=CI,CDERUN_ENGINE,CDERUN_SOCKET_PATH' ./internal/command
 
   runtime-test-docker:
     needs: build-runtime-binary

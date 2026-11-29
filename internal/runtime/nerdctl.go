@@ -3,11 +3,13 @@ package runtime
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"cderun/internal/container"
@@ -40,6 +42,21 @@ type NerdctlRuntime struct {
 	socketPath string
 	execPath   string
 	logger     *logging.Logger
+
+	attachMu    sync.Mutex
+	attachments map[string]*nerdctlAttachment
+	removing    map[string]struct{}
+	closed      bool
+}
+
+type nerdctlAttachment struct {
+	cancel    context.CancelFunc
+	startOnce sync.Once
+	start     chan struct{}
+	launched  chan struct{}
+	done      chan struct{}
+	launchErr error // published by closing launched
+	waitErr   error // published by closing done
 }
 
 // NewNerdctlRuntime creates a new NerdctlRuntime instance.
@@ -208,6 +225,32 @@ func (r *NerdctlRuntime) CreateContainer(ctx context.Context, config *container.
 
 // StartContainer starts a container using nerdctl start.
 func (r *NerdctlRuntime) StartContainer(ctx context.Context, containerID string) error {
+	attachment, err := r.attachment(containerID)
+	if err != nil {
+		return err
+	}
+	if attachment != nil {
+		if err := ctx.Err(); err != nil {
+			attachment.cancel()
+			return err
+		}
+		attachment.startOnce.Do(func() { close(attachment.start) })
+		select {
+		case <-ctx.Done():
+			attachment.cancel()
+			return ctx.Err()
+		case <-attachment.launched:
+		}
+		if attachment.launchErr != nil {
+			return attachment.launchErr
+		}
+		err := r.awaitAttachedStart(ctx, containerID, attachment)
+		if err != nil {
+			attachment.cancel()
+		}
+		return err
+	}
+
 	builder := NewCLIArgBuilder()
 	builder.AddPositionals(containerID)
 
@@ -223,8 +266,99 @@ func (r *NerdctlRuntime) StartContainer(ctx context.Context, containerID string)
 	return nil
 }
 
+func (r *NerdctlRuntime) awaitAttachedStart(ctx context.Context, containerID string, attachment *nerdctlAttachment) error {
+	// Launching the CLI does not mean the task can receive signals yet.
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-attachment.done:
+			return r.checkAttachedExit(ctx, containerID, attachment.waitErr)
+		default:
+		}
+		status, err := r.inspectStatus(ctx, containerID)
+		if err != nil {
+			return err
+		}
+		switch status {
+		case "running", "stopped", "exited", "paused", "pausing", "restarting":
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-attachment.done:
+			return r.checkAttachedExit(ctx, containerID, attachment.waitErr)
+		case <-ticker.C:
+		}
+	}
+}
+
+func (r *NerdctlRuntime) inspectStatus(ctx context.Context, containerID string) (string, error) {
+	args := append(r.baseArgs(), "inspect", "--format={{.State.Status}}", "--", containerID)
+	out, err := exec.CommandContext(ctx, r.execPath, args...).Output()
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if err != nil {
+		return "", fmt.Errorf("nerdctl inspect status failed: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func (r *NerdctlRuntime) checkAttachedExit(ctx context.Context, containerID string, processErr error) error {
+	if processErr == nil {
+		return nil
+	}
+	if errors.Is(processErr, context.Canceled) || errors.Is(processErr, context.DeadlineExceeded) {
+		return processErr
+	}
+	status, err := r.inspectStatus(ctx, containerID)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return fmt.Errorf("nerdctl start --attach failed: %w (container status unavailable: %w)", processErr, err)
+	}
+	if status != "stopped" && status != "exited" {
+		return fmt.Errorf("nerdctl start --attach failed: %w (container state %q)", processErr, status)
+	}
+	return nil
+}
+
 // WaitContainer waits for a container using nerdctl wait and returns its exit code.
 func (r *NerdctlRuntime) WaitContainer(ctx context.Context, containerID string) (int, error) {
+	attachment, err := r.attachment(containerID)
+	if err != nil {
+		return -1, err
+	}
+	if attachment != nil {
+		// nerdctl wait requires an existing task. Once the attached command
+		// exits, wait can recover the workload status or report a startup failure.
+		select {
+		case <-ctx.Done():
+			return -1, ctx.Err()
+		case <-attachment.done:
+		}
+		if attachment.launchErr != nil {
+			return -1, attachment.launchErr
+		}
+		if err := r.checkAttachedExit(ctx, containerID, attachment.waitErr); err != nil {
+			return -1, err
+		}
+	}
+
+	code, err := r.waitContainer(ctx, containerID)
+	if ctx.Err() != nil {
+		return -1, ctx.Err()
+	}
+	if err != nil && attachment != nil && attachment.waitErr != nil {
+		return -1, fmt.Errorf("nerdctl start --attach failed: %w (exit status unavailable: %w)", attachment.waitErr, err)
+	}
+	return code, err
+}
+
+func (r *NerdctlRuntime) waitContainer(ctx context.Context, containerID string) (int, error) {
 	builder := NewCLIArgBuilder()
 	builder.AddPositionals(containerID)
 
@@ -251,6 +385,31 @@ func (r *NerdctlRuntime) WaitContainer(ctx context.Context, containerID string) 
 
 // RemoveContainer removes a container using nerdctl rm.
 func (r *NerdctlRuntime) RemoveContainer(ctx context.Context, containerID string) error {
+	r.attachMu.Lock()
+	if _, removing := r.removing[containerID]; removing {
+		r.attachMu.Unlock()
+		return fmt.Errorf("nerdctl container %s is already being removed", containerID)
+	}
+	if r.removing == nil {
+		r.removing = make(map[string]struct{})
+	}
+	r.removing[containerID] = struct{}{}
+	attachment := r.attachments[containerID]
+	r.attachMu.Unlock()
+	defer func() {
+		r.attachMu.Lock()
+		delete(r.removing, containerID)
+		r.attachMu.Unlock()
+	}()
+	if attachment != nil {
+		attachment.cancel()
+		select {
+		case <-attachment.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
 	builder := NewCLIArgBuilder()
 	builder.AddBoolFlag("--force", true)
 	builder.AddPositionals(containerID)
@@ -264,11 +423,30 @@ func (r *NerdctlRuntime) RemoveContainer(ctx context.Context, containerID string
 	if err != nil {
 		return fmt.Errorf("nerdctl rm failed: %w, output: %s", err, string(out))
 	}
+	r.attachMu.Lock()
+	delete(r.attachments, containerID)
+	r.attachMu.Unlock()
 	return nil
 }
 
-// AttachContainer attaches stdio streams using nerdctl attach.
+func (r *NerdctlRuntime) attachment(containerID string) (*nerdctlAttachment, error) {
+	r.attachMu.Lock()
+	defer r.attachMu.Unlock()
+	if r.closed {
+		return nil, fmt.Errorf("nerdctl runtime is closed")
+	}
+	if _, removing := r.removing[containerID]; removing {
+		return nil, fmt.Errorf("nerdctl container %s is being removed", containerID)
+	}
+	return r.attachments[containerID], nil
+}
+
+// AttachContainer attaches stdio streams to a container.
 func (r *NerdctlRuntime) AttachContainer(ctx context.Context, containerID string, tty bool, stdin io.Reader, stdout, stderr io.Writer, ready chan<- struct{}) error {
+	if !tty && stdin == nil {
+		return r.attachOnStart(ctx, containerID, stdout, stderr, ready)
+	}
+
 	builder := NewCLIArgBuilder()
 	builder.AddPositionals(containerID)
 
@@ -296,6 +474,71 @@ func (r *NerdctlRuntime) AttachContainer(ctx context.Context, containerID string
 	}
 
 	return cmd.Wait()
+}
+
+func (r *NerdctlRuntime) attachOnStart(ctx context.Context, containerID string, stdout, stderr io.Writer, ready chan<- struct{}) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	attachment := &nerdctlAttachment{
+		cancel:   cancel,
+		start:    make(chan struct{}),
+		launched: make(chan struct{}),
+		done:     make(chan struct{}),
+	}
+
+	r.attachMu.Lock()
+	if r.closed {
+		r.attachMu.Unlock()
+		return fmt.Errorf("nerdctl runtime is closed")
+	}
+	if _, removing := r.removing[containerID]; removing {
+		r.attachMu.Unlock()
+		return fmt.Errorf("nerdctl container %s is being removed", containerID)
+	}
+	if r.attachments[containerID] != nil {
+		r.attachMu.Unlock()
+		return fmt.Errorf("nerdctl attachment already registered for container %s", containerID)
+	}
+	if r.attachments == nil {
+		r.attachments = make(map[string]*nerdctlAttachment)
+	}
+	r.attachments[containerID] = attachment
+	if ready != nil {
+		// The control socket acknowledges attachment before sending StartContainer.
+		close(ready)
+	}
+	r.attachMu.Unlock()
+	defer close(attachment.done)
+
+	select {
+	case <-ctx.Done():
+		attachment.launchErr = ctx.Err()
+		close(attachment.launched)
+		return attachment.launchErr
+	case <-attachment.start:
+	}
+
+	args := append(r.baseArgs(), "start", "--attach", "--", containerID)
+	cmd := exec.CommandContext(ctx, r.execPath, args...)
+	isolateNerdctlProcessGroup(cmd)
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	if err := cmd.Start(); err != nil {
+		attachment.launchErr = fmt.Errorf("nerdctl start --attach failed: %w", err)
+	}
+	close(attachment.launched)
+	if attachment.launchErr != nil {
+		return attachment.launchErr
+	}
+	attachment.waitErr = cmd.Wait()
+	if err := ctx.Err(); err != nil {
+		attachment.waitErr = err
+	}
+	var exitErr *exec.ExitError
+	if errors.As(attachment.waitErr, &exitErr) {
+		// WaitContainer distinguishes a workload exit from an engine error.
+		return nil
+	}
+	return attachment.waitErr
 }
 
 // ResizeContainerTTY resizes container TTY using nerdctl container exec or resize if supported.
@@ -392,6 +635,13 @@ func (r *NerdctlRuntime) PruneContainers(ctx context.Context) ([]string, error) 
 
 // Close releases any runtime resources.
 func (r *NerdctlRuntime) Close() error {
+	r.attachMu.Lock()
+	defer r.attachMu.Unlock()
+	r.closed = true
+	for _, attachment := range r.attachments {
+		attachment.cancel()
+	}
+	clear(r.attachments)
 	return nil
 }
 
