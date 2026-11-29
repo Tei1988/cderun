@@ -25,7 +25,7 @@ const nerdctlBurstCommand = `emit() {
 }
 emit nerdctl-stdout-record nerdctl-stdout-end "$1" | tee /burst-output/stdout || exit 24
 emit nerdctl-stderr-record nerdctl-stderr-end "$1" | tee /burst-output/stderr >&2 || exit 24
-exit 23`
+exit "$2"`
 
 // See docs/features/multi-runtime-support.md under nerdctl (CLI-Based Engine).
 func TestRuntime_Nerdctl_AttachedStart(t *testing.T) {
@@ -43,21 +43,31 @@ func TestRuntime_Nerdctl_AttachedStart(t *testing.T) {
 		assert.Contains(t, stderr, "nerdctl-err")
 	})
 
-	for attempt := 1; attempt <= 3; attempt++ {
-		t.Run(fmt.Sprintf("burst comparison %d", attempt), func(t *testing.T) {
-			if attempt%2 == 0 {
-				t.Run("direct nerdctl", testDirectNerdctlBurst)
-				t.Run("cderun", testCderunNerdctlBurst)
-			} else {
-				t.Run("cderun", testCderunNerdctlBurst)
-				t.Run("direct nerdctl", testDirectNerdctlBurst)
-			}
-		})
+	for attempt := 1; attempt <= 2; attempt++ {
+		exitCodes := []int{0, 23}
+		if attempt%2 == 0 {
+			exitCodes[0], exitCodes[1] = exitCodes[1], exitCodes[0]
+		}
+		for _, exitCode := range exitCodes {
+			t.Run(fmt.Sprintf("burst comparison %d exit %d", attempt, exitCode), func(t *testing.T) {
+				direct := func(t *testing.T) { testNerdctlBurst(t, true, exitCode) }
+				cderun := func(t *testing.T) { testCderunNerdctlBurst(t, exitCode) }
+				if attempt%2 == 0 {
+					t.Run("direct nerdctl", direct)
+					t.Run("cderun", cderun)
+				} else {
+					t.Run("cderun", cderun)
+					t.Run("direct nerdctl", direct)
+				}
+			})
+		}
 	}
 
-	t.Run("detached nerdctl logs", func(t *testing.T) {
-		testNerdctlBurst(t, false)
-	})
+	for _, exitCode := range []int{0, 23} {
+		t.Run(fmt.Sprintf("detached nerdctl logs exit %d", exitCode), func(t *testing.T) {
+			testNerdctlBurst(t, false, exitCode)
+		})
+	}
 
 	t.Run("nested control socket", func(t *testing.T) {
 		binary, err := findCderunBinary()
@@ -77,14 +87,14 @@ func TestRuntime_Nerdctl_AttachedStart(t *testing.T) {
 	})
 }
 
-func testCderunNerdctlBurst(t *testing.T) {
+func testCderunNerdctlBurst(t *testing.T, exitCode int) {
 	captureDir := t.TempDir()
 	started := time.Now()
 	stdout, stderr, code, err := runCderun(
 		"--image", testImage, "--network", "none", "--tty=false", "--interactive=false",
 		"--log-level", "trace", "--log-format", "text", "--log-timestamp=true",
 		"--mount", nerdctlBurstMount(captureDir),
-		"alpine", "sh", "-c", nerdctlBurstCommand, "burst", strconv.Itoa(nerdctlBurstRecords),
+		"alpine", "sh", "-c", nerdctlBurstCommand, "burst", strconv.Itoa(nerdctlBurstRecords), strconv.Itoa(exitCode),
 	)
 	t.Logf("cderun completed in %s (exit code %d)", time.Since(started), code)
 	phases := []string{
@@ -92,6 +102,7 @@ func testCderunNerdctlBurst(t *testing.T) {
 		"AttachContainer finished", "IO finished", "finished with exit code",
 		"Waiting for remaining output", "AttachContainer timed out", "Removing container",
 		"failed to remove container", "failed to wait for container",
+		"WaitContainer returned", "RemoveContainer returned",
 	}
 	for line := range strings.SplitSeq(stderr, "\n") {
 		if !strings.Contains(line, " [") {
@@ -104,16 +115,12 @@ func testCderunNerdctlBurst(t *testing.T) {
 			}
 		}
 	}
-	assert.Equal(t, 23, code, "cderun error: %v", err)
+	assert.Equal(t, exitCode, code, "cderun error: %v", err)
 	checkNerdctlBurstCapture(t, captureDir)
 	checkNerdctlBurstOutput(t, "attach", stdout, stderr, true)
 }
 
-func testDirectNerdctlBurst(t *testing.T) {
-	testNerdctlBurst(t, true)
-}
-
-func testNerdctlBurst(t *testing.T, attach bool) {
+func testNerdctlBurst(t *testing.T, attach bool, exitCode int) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
@@ -132,7 +139,7 @@ func testNerdctlBurst(t *testing.T, attach bool) {
 		createArgs = []string{"run", "--detach"}
 	}
 	createArgs = append(createArgs, "--net=none", "--mount", nerdctlBurstMount(captureDir),
-		"--", testImage, "sh", "-c", nerdctlBurstCommand, "burst", strconv.Itoa(nerdctlBurstRecords))
+		"--", testImage, "sh", "-c", nerdctlBurstCommand, "burst", strconv.Itoa(nerdctlBurstRecords), strconv.Itoa(exitCode))
 	idOutput, err := command(ctx, createArgs...).Output()
 	t.Logf("nerdctl %s (attach=%t): %s", createArgs[0], attach, time.Since(started))
 	require.NoError(t, err)
@@ -156,33 +163,52 @@ func testNerdctlBurst(t *testing.T, attach bool) {
 		started = time.Now()
 		err = start.Run()
 		t.Logf("nerdctl start --attach: %s", time.Since(started))
-		var startErr *exec.ExitError
-		require.ErrorAs(t, err, &startErr)
-		require.Positive(t, startErr.ExitCode())
-		t.Logf("nerdctl start exit status: %d", startErr.ExitCode())
+		if exitCode == 0 {
+			assert.NoError(t, err)
+		} else {
+			var startErr *exec.ExitError
+			if assert.ErrorAs(t, err, &startErr) {
+				assert.Positive(t, startErr.ExitCode())
+				t.Logf("nerdctl start exit status: %d", startErr.ExitCode())
+			}
+		}
+		t.Logf("nerdctl start stderr contains fatal diagnostic: %t", strings.Contains(stderr.String(), " level=fatal "))
 	}
 
 	started = time.Now()
 	codeOutput, err := command(ctx, "wait", "--", id).CombinedOutput()
 	t.Logf("nerdctl wait: %s", time.Since(started))
 	require.NoError(t, err, "%s", codeOutput)
-	assert.Equal(t, "23", strings.TrimSpace(string(codeOutput)))
+	assert.Equal(t, strconv.Itoa(exitCode), strings.TrimSpace(string(codeOutput)))
 	checkNerdctlBurstCapture(t, captureDir)
 	if attach {
 		checkNerdctlBurstOutput(t, "attach", stdout.String(), stderr.String(), true)
 	}
 	// Read logs before the cleanup registered above removes the container.
-	started = time.Now()
-	logs, err := command(ctx, "logs", "--", id).CombinedOutput()
-	t.Logf("nerdctl logs (attach=%t): %s, bytes=%d, error=%v", attach, time.Since(started), len(logs), err)
-	if err != nil {
-		t.Logf("nerdctl logs diagnostic: %.256q", logs)
-		if !attach {
-			t.Error("detached container logs could not be read")
+	observeFrom := time.Now()
+	for _, delay := range []time.Duration{0, 250 * time.Millisecond, 2 * time.Second, 10 * time.Second} {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("saved log observation interrupted: %v", ctx.Err())
+		case <-time.After(time.Until(observeFrom.Add(delay))):
 		}
-		return
+		elapsed := time.Since(observeFrom)
+		logs, err := command(ctx, "logs", "--", id).CombinedOutput()
+		t.Logf("nerdctl logs at +%s took %s: bytes=%d, error=%v",
+			elapsed, time.Since(observeFrom)-elapsed, len(logs), err)
+		if err != nil {
+			t.Logf("nerdctl logs diagnostic: %.256q", logs)
+			continue
+		}
+		if checkNerdctlBurstOutput(t, "saved logs", string(logs), string(logs), false) {
+			t.Logf("saved logs complete at +%s", elapsed)
+			return
+		}
 	}
-	checkNerdctlBurstOutput(t, "saved logs", string(logs), string(logs), !attach)
+	t.Log("saved logs remained incomplete through the final observation")
+	if !attach {
+		t.Error("detached saved logs did not contain the complete output")
+	}
 }
 
 func nerdctlBurstMount(dir string) string {
@@ -198,8 +224,9 @@ func checkNerdctlBurstCapture(t *testing.T, dir string) {
 	checkNerdctlBurstOutput(t, "container capture", string(stdout), string(stderr), true)
 }
 
-func checkNerdctlBurstOutput(t *testing.T, source, stdout, stderr string, strict bool) {
+func checkNerdctlBurstOutput(t *testing.T, source, stdout, stderr string, strict bool) bool {
 	t.Helper()
+	complete := true
 	for _, stream := range []struct{ name, output string }{{"stdout", stdout}, {"stderr", stderr}} {
 		seen := make([]bool, nerdctlBurstRecords+1)
 		count, last, duplicates, malformed := 0, 0, 0, 0
@@ -233,6 +260,7 @@ func checkNerdctlBurstOutput(t *testing.T, source, stdout, stderr string, strict
 		}
 		t.Logf("%s %s: records=%d/%d first missing=%d last received=%d duplicates=%d malformed=%d end=%t",
 			source, stream.name, count, nerdctlBurstRecords, firstMissing, last, duplicates, malformed, marker)
+		complete = complete && count == nerdctlBurstRecords && duplicates == 0 && malformed == 0 && marker
 		if strict {
 			assert.Equal(t, nerdctlBurstRecords, count, "%s %s records", source, stream.name)
 			assert.Zero(t, duplicates, "%s %s duplicate records", source, stream.name)
@@ -240,4 +268,5 @@ func checkNerdctlBurstOutput(t *testing.T, source, stdout, stderr string, strict
 			assert.True(t, marker, "%s %s is missing its final marker", source, stream.name)
 		}
 	}
+	return complete
 }

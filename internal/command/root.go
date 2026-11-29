@@ -1267,9 +1267,11 @@ func (o *rootOptions) initContainer(ctx context.Context, resolved *config.Resolv
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), o.cleanupTimeout)
 			defer cancel()
 			o.logger.Trace("Removing container: %s", containerID)
+			started := time.Now()
 			if err := rt.RemoveContainer(cleanupCtx, containerID); err != nil {
 				o.logger.Warn("failed to remove container (defer): %v", err)
 			}
+			o.logger.Trace("RemoveContainer returned for %s after %s", containerID, time.Since(started))
 		}
 	}
 
@@ -1471,7 +1473,9 @@ func (o *rootOptions) waitForCompletion(ctx context.Context, cmd *cobra.Command,
 
 	waitDone := make(chan waitResult, 1)
 	go func() {
+		started := time.Now()
 		code, err := rt.WaitContainer(ctx, containerID)
+		o.logger.Trace("WaitContainer returned for %s after %s (exit code %d, error: %v)", containerID, time.Since(started), code, err)
 		waitDone <- waitResult{code, err}
 	}()
 
