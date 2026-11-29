@@ -52,9 +52,19 @@ jobs:
         if-no-files-found: error
 
   runtime-test-containerd:
+    name: runtime-test-${{ matrix.path }}
     needs: build-runtime-binary
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: containerd
+            path: containerd-api
+          - engine: nerdctl
+            path: nerdctl-cli
     env:
+      CDERUN_ENGINE: ${{ matrix.engine }}
       CDERUN_SOCKET_PATH: /run/cderun-containerd/containerd.sock
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
@@ -124,16 +134,15 @@ jobs:
         path: .
     - name: Make cderun executable
       run: chmod +x cderun
-    - name: Run containerd integration tests
+    - name: Run direct containerd API tests
+      if: matrix.engine == 'containerd'
       run: |
-        export CDERUN_ENGINE=containerd
         export CDERUN_NETWORK=host
         # The containerd client mounts snapshots locally to resolve image users.
         bash scripts/test-runtime.sh \
           -exec 'sudo --preserve-env=CI,CDERUN_ENGINE,CDERUN_NETWORK,CDERUN_SOCKET_PATH'
     - name: Run nerdctl attached-start regression tests
-      env:
-        CDERUN_ENGINE: nerdctl
+      if: matrix.engine == 'nerdctl'
       run: |
         set -euo pipefail
         nerdctl_version=2.4.2
