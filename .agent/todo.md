@@ -114,7 +114,8 @@ AI 開発エージェントが個別タスクとして着手できるよう構�
 | T107 | 実 nerdctl CLI を共通ランタイムテストに追加 | テスト/CI | 高 | 中 | - | - |
 | T108 | Docker CLI アダプタと実バイナリテストを追加 | 機能/テスト | 中 | 中 | あり | - |
 | T109 | Podman CLI アダプタと実バイナリテストを追加 | 機能/テスト | 中 | 中 | あり | - |
-| T110 | nerdctl CLI の起動と標準入出力の接続を修正 | バグ | 高 | 中 | - | - |
+| T110 | nerdctl CLI の非対話起動と標準出力・標準エラーの接続を修正 | バグ | 高 | 中 | - | - |
+| T111 | nerdctl CLI のパイプ入力と対話起動を修正 | バグ | 高 | 中 | - | - |
 
 ---
 
@@ -161,7 +162,7 @@ AI 開発エージェントが個別タスクとして着手できるよう構�
 
 ## T107: 実 nerdctl CLI を共通ランタイムテストに追加
 
-- 前提: T110 で、実 `nerdctl` による起動・標準入出力・終了コードの契約を満たすこと。
+- 前提: T110 で非対話実行と出力・終了コード、T111 で標準入力の契約を満たすこと。
 - 対象: `internal/runtime`、`internal/command`、`scripts/test-runtime.sh`、CI のランタイムジョブ。
 - ホストの実 `nerdctl` と containerd を使い、既存の共通ライフサイクルと CLI E2E を実行する。CI は利用するバイナリのバージョンを記録する。
 - CLI E2E は既存の共通ケースを再利用する。engine ごとに対応が異なる機能は、対応する結果または明示的なエラーを検証する。
@@ -186,9 +187,18 @@ AI 開発エージェントが個別タスクとして着手できるよう構�
 
 ---
 
-## T110: nerdctl CLI の起動と標準入出力の接続を修正
+## T110: nerdctl CLI の非対話起動と標準出力・標準エラーの接続を修正
 
 - 対象: `internal/runtime/nerdctl.go` と関連テスト。実行順序は `internal/command/root.go` と Control Socket 経由の呼び出しも確認する。
 - `nerdctl attach` と `nerdctl start` を別プロセスとして実行している。上流の [nerdctl コマンドリファレンス](https://github.com/containerd/nerdctl/blob/main/docs/command-reference.md#-nerdctl-attach) では、`start --attach` を使わずに起動したコンテナへの Attach は非対応とされている。
-- コンテナ起動とストリーム接続を `nerdctl` がサポートする方法で協調させる。ストリームを接続せずに使うライフサイクル、起動エラー、キャンセル後の後片付けも検証する。
-- 完了条件: 実バイナリを使った再現ケースで、短命なコマンドの標準出力と標準エラー、パイプ入力、非ゼロ終了コードを確認する。Control Socket 経由でも非対話コマンドの出力と終了コードが届く。共通テストと CI への組み込みは T107 で行う。
+- stdin と TTY を使わない実行で、コンテナ起動と出力の接続を `nerdctl start --attach` で協調させる。ストリームを接続せずに使うライフサイクル、起動エラー、キャンセル後の後片付けも検証する。
+- 完了条件: 実バイナリを使った再現ケースで、短命なコマンドの標準出力、標準エラー、非ゼロ終了コードを確認する。Control Socket 経由でも非対話コマンドの出力と終了コードが届く。
+
+---
+
+## T111: nerdctl CLI のパイプ入力と対話起動を修正
+
+- 前提: T110 の非対話テストと実バイナリの検証環境を再利用する。
+- nerdctl v2.4.2 の [起動処理](https://github.com/containerd/nerdctl/blob/v2.4.2/pkg/containerutil/containerutil.go#L243-L259) と [ストリーム選択](https://github.com/containerd/nerdctl/blob/v2.4.2/pkg/taskutil/taskutil.go#L245-L255) では、`start --attach --interactive` でも TTY なしの stdin が対象に含まれない。
+- `nerdctl run --interactive` など、上流が stdin を接続する経路を実バイナリで確認する。その上で、コンテナ ID の追跡、EOF、終了コード、キャンセル時の削除を維持できる起動方法を実装する。
+- 完了条件: 実バイナリで、パイプのデータと EOF がコンテナに届き、コマンドの終了コードが返ることを確認する。TTY 実行とキャンセル後の後片付けも確認する。共通テストと CI への組み込みは T107 で行う。
