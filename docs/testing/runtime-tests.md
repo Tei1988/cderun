@@ -29,7 +29,8 @@ CDERUN_ENGINE=podman CDERUN_SOCKET_PATH="/run/user/$(id -u)/podman/podman.sock" 
   make test-runtime
 
 CDERUN_ENGINE=containerd CDERUN_SOCKET_PATH=/run/containerd/containerd.sock CDERUN_NETWORK=host \
-  make test-runtime
+  bash scripts/test-runtime.sh \
+    -exec 'sudo --preserve-env=CDERUN_ENGINE,CDERUN_NETWORK,CDERUN_SOCKET_PATH'
 ```
 
 CI と `make test-runtime` は同じ [スクリプト](../../scripts/test-runtime.sh) を使用する。
@@ -69,7 +70,7 @@ CI と `make test-runtime` は同じ [スクリプト](../../scripts/test-runtim
 
 現在の CI（[`ci.yaml`](../../.github/workflows/ci.yaml)）で実行されているランタイムテストは以下のとおり。
 
-- 3つのジョブは GitHub ホストの Ubuntu 24.04 VM で動作し、フォークからの PR ではスキップされる。
+- 3つのジョブは GitHub ホストの Ubuntu 24.04 VM 上のランタイムとソケットを使用する。フォークからの PR では、ランタイムのソケットを未信頼のコードに公開しないようにジョブをスキップする。
 - Docker は短い一時パスを使い、テスト前にデーモンからバインドマウントできることを確認する。
 - Podman は rootless サービスを起動し、ソケット経由で API が応答してからテストを開始する。
 - containerd は専用の状態ディレクトリで起動し、`/run/cderun-containerd/containerd.sock` へのアクセスを ACL で許可する。
