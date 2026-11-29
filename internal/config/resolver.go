@@ -762,6 +762,21 @@ func (rv *resolver) resolveSysctlOptions() error {
 	return err
 }
 
+const podmanSystemSocket = "/run/podman/podman.sock"
+
+func findPodmanSocket(fs FileSystem) string {
+	if uid := fs.Getuid(); uid >= 0 {
+		path := fmt.Sprintf("/run/user/%d/podman/podman.sock", uid)
+		if _, err := fs.Stat(path); err == nil {
+			return path
+		}
+	}
+	if _, err := fs.Stat(podmanSystemSocket); err == nil {
+		return podmanSystemSocket
+	}
+	return ""
+}
+
 func detectRuntimeFromFS(fs FileSystem) (string, string) {
 	if _, err := fs.Stat("/var/run/docker.sock"); err == nil {
 		return "docker", "/var/run/docker.sock"
@@ -769,8 +784,8 @@ func detectRuntimeFromFS(fs FileSystem) (string, string) {
 	if _, err := fs.Stat("/run/containerd/containerd.sock"); err == nil {
 		return "containerd", "/run/containerd/containerd.sock"
 	}
-	if _, err := fs.Stat("/run/podman/podman.sock"); err == nil {
-		return "podman", "/run/podman/podman.sock"
+	if path := findPodmanSocket(fs); path != "" {
+		return "podman", path
 	}
 	return "", ""
 }
@@ -887,7 +902,7 @@ func (rv *resolver) autoDetectEngineAndSocket() {
 func defaultSocketPathForEngine(engine string) string {
 	switch engine {
 	case "podman":
-		return "/run/podman/podman.sock"
+		return podmanSystemSocket
 	case "containerd", "nerdctl":
 		return "/run/containerd/containerd.sock"
 	default:
@@ -1041,6 +1056,9 @@ func (rv *resolver) resolveRuntimeAndSocket() error {
 
 	rv.res.Runtime = rv.res.Engine
 
+	if rv.res.SocketPath == "" && rv.res.Engine == "podman" {
+		rv.res.SocketPath = findPodmanSocket(rv.fs)
+	}
 	if rv.res.SocketPath == "" {
 		rv.res.SocketPath = defaultSocketPathForEngine(rv.res.Engine)
 	}

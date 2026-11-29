@@ -324,8 +324,9 @@ cderun --strict-env --env NPM_TOKEN node app.js
   When no engine is explicitly specified, `cderun` checks for runtime socket files on disk (via filesystem stat) in the following priority order:
   1. `/var/run/docker.sock` (Docker)
   2. `/run/containerd/containerd.sock` (containerd)
-  3. `/run/podman/podman.sock` (Podman)
+  3. `/run/user/<uid>/podman/podman.sock`, then `/run/podman/podman.sock` (Podman)
   If no socket file exists on disk, `cderun` falls back to `docker` at `/var/run/docker.sock`.
+- **Podman socket selection**: An explicitly configured socket path takes precedence. When Podman is selected without a socket path, cderun uses the socket for its current process UID if present and otherwise uses the system socket. In nested execution, this is the UID inside the container.
 - **P1 Internal Override**: `--cderun-engine` is the corresponding Phase 1 (P1) internal override flag.
 
 ```bash
