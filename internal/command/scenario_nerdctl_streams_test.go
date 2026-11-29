@@ -5,8 +5,10 @@ package command
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,8 +18,13 @@ import (
 )
 
 const nerdctlBurstRecords = 16000
-const nerdctlBurstCommand = "yes nerdctl-stdout-record | head -n 16000; printf 'nerdctl-stdout-end\\n'; " +
-	"yes nerdctl-stderr-record | head -n 16000 >&2; printf 'nerdctl-stderr-end\\n' >&2; exit 23"
+const nerdctlBurstCommand = `emit() {
+	yes "$1" | head -n "$3" | awk '{ print $0, NR }'
+	printf '%s\n' "$2"
+}
+emit nerdctl-stdout-record nerdctl-stdout-end "$1"
+emit nerdctl-stderr-record nerdctl-stderr-end "$1" >&2
+exit 23`
 
 // See docs/features/multi-runtime-support.md under nerdctl (CLI-Based Engine).
 func TestRuntime_Nerdctl_AttachedStart(t *testing.T) {
@@ -35,54 +42,17 @@ func TestRuntime_Nerdctl_AttachedStart(t *testing.T) {
 		assert.Contains(t, stderr, "nerdctl-err")
 	})
 
-	t.Run("burst output drains through exit", func(t *testing.T) {
-		stdout, stderr, code, _ := runCderun(
-			"--image", testImage, "--network", "none", "--tty=false", "--interactive=false",
-			"alpine", "sh", "-c", nerdctlBurstCommand,
-		)
-		require.Equal(t, 23, code)
-		assertNerdctlBurstOutput(t, stdout, stderr)
-	})
-
-	t.Run("same burst through nerdctl directly", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
-		defer cancel()
-		var baseArgs []string
-		if socket := os.Getenv("CDERUN_SOCKET_PATH"); socket != "" {
-			baseArgs = []string{"--address=" + strings.TrimPrefix(socket, "unix://")}
-		}
-		command := func(ctx context.Context, args ...string) *exec.Cmd {
-			return exec.CommandContext(ctx, "nerdctl", append(baseArgs, args...)...)
-		}
-
-		pullOutput, err := command(ctx, "pull", "--", testImage).CombinedOutput()
-		require.NoError(t, err, "%s", pullOutput)
-		idOutput, err := command(ctx, "create", "--net=none", "--", testImage, "sh", "-c", nerdctlBurstCommand).Output()
-		require.NoError(t, err)
-		id := strings.TrimSpace(string(idOutput))
-		require.NotEmpty(t, id)
-		t.Cleanup(func() {
-			cleanupCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			out, err := command(cleanupCtx, "rm", "--force", "--", id).CombinedOutput()
-			if err != nil {
-				t.Errorf("nerdctl cleanup of %s failed: %v (%s)", id, err, out)
+	for attempt := 1; attempt <= 3; attempt++ {
+		t.Run(fmt.Sprintf("burst comparison %d", attempt), func(t *testing.T) {
+			if attempt%2 == 0 {
+				t.Run("direct nerdctl", testDirectNerdctlBurst)
+				t.Run("cderun", testCderunNerdctlBurst)
+			} else {
+				t.Run("cderun", testCderunNerdctlBurst)
+				t.Run("direct nerdctl", testDirectNerdctlBurst)
 			}
 		})
-
-		var stdout, stderr bytes.Buffer
-		start := command(ctx, "start", "--attach", "--", id)
-		start.Stdout, start.Stderr = &stdout, &stderr
-		var startErr *exec.ExitError
-		require.ErrorAs(t, start.Run(), &startErr)
-		require.Positive(t, startErr.ExitCode())
-		t.Logf("nerdctl start exit status: %d", startErr.ExitCode())
-
-		codeOutput, err := command(ctx, "wait", "--", id).CombinedOutput()
-		require.NoError(t, err, "%s", codeOutput)
-		require.Equal(t, "23", strings.TrimSpace(string(codeOutput)))
-		assertNerdctlBurstOutput(t, stdout.String(), stderr.String())
-	})
+	}
 
 	t.Run("nested control socket", func(t *testing.T) {
 		binary, err := findCderunBinary()
@@ -102,10 +72,118 @@ func TestRuntime_Nerdctl_AttachedStart(t *testing.T) {
 	})
 }
 
+func testCderunNerdctlBurst(t *testing.T) {
+	started := time.Now()
+	stdout, stderr, code, err := runCderun(
+		"--image", testImage, "--network", "none", "--tty=false", "--interactive=false",
+		"--log-level", "trace", "--log-format", "text", "--log-timestamp=true",
+		"alpine", "sh", "-c", nerdctlBurstCommand, "burst", strconv.Itoa(nerdctlBurstRecords),
+	)
+	t.Logf("cderun completed in %s (exit code %d)", time.Since(started), code)
+	phases := []string{
+		"Creating container", "Starting container", "Waiting for container",
+		"AttachContainer finished", "IO finished", "finished with exit code",
+		"Waiting for remaining output", "AttachContainer timed out", "Removing container",
+		"failed to remove container", "failed to wait for container",
+	}
+	for line := range strings.SplitSeq(stderr, "\n") {
+		if !strings.Contains(line, " [") {
+			continue
+		}
+		for _, phase := range phases {
+			if strings.Contains(line, phase) {
+				t.Log(line)
+				break
+			}
+		}
+	}
+	assert.Equal(t, 23, code, "cderun error: %v", err)
+	assertNerdctlBurstOutput(t, stdout, stderr)
+}
+
+func testDirectNerdctlBurst(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	var baseArgs []string
+	if socket := os.Getenv("CDERUN_SOCKET_PATH"); socket != "" {
+		baseArgs = []string{"--address=" + strings.TrimPrefix(socket, "unix://")}
+	}
+	command := func(ctx context.Context, args ...string) *exec.Cmd {
+		return exec.CommandContext(ctx, "nerdctl", append(baseArgs, args...)...)
+	}
+
+	started := time.Now()
+	idOutput, err := command(ctx, "create", "--net=none", "--", testImage, "sh", "-c",
+		nerdctlBurstCommand, "burst", strconv.Itoa(nerdctlBurstRecords)).Output()
+	t.Logf("nerdctl create: %s", time.Since(started))
+	require.NoError(t, err)
+	id := strings.TrimSpace(string(idOutput))
+	require.NotEmpty(t, id)
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		started := time.Now()
+		out, err := command(cleanupCtx, "rm", "--force", "--", id).CombinedOutput()
+		t.Logf("nerdctl rm: %s", time.Since(started))
+		if err != nil {
+			t.Errorf("nerdctl cleanup of %s failed: %v (%s)", id, err, out)
+		}
+	})
+
+	var stdout, stderr bytes.Buffer
+	start := command(ctx, "start", "--attach", "--", id)
+	start.Stdout, start.Stderr = &stdout, &stderr
+	started = time.Now()
+	err = start.Run()
+	t.Logf("nerdctl start --attach including stream capture: %s", time.Since(started))
+	var startErr *exec.ExitError
+	require.ErrorAs(t, err, &startErr)
+	require.Positive(t, startErr.ExitCode())
+	t.Logf("nerdctl start exit status: %d", startErr.ExitCode())
+
+	started = time.Now()
+	codeOutput, err := command(ctx, "wait", "--", id).CombinedOutput()
+	t.Logf("nerdctl wait: %s", time.Since(started))
+	require.NoError(t, err, "%s", codeOutput)
+	assert.Equal(t, "23", strings.TrimSpace(string(codeOutput)))
+	assertNerdctlBurstOutput(t, stdout.String(), stderr.String())
+}
+
 func assertNerdctlBurstOutput(t *testing.T, stdout, stderr string) {
 	t.Helper()
-	assert.Equal(t, nerdctlBurstRecords, strings.Count(stdout, "nerdctl-stdout-record\n"), "stdout records")
-	assert.Equal(t, nerdctlBurstRecords, strings.Count(stderr, "nerdctl-stderr-record\n"), "stderr records")
-	assert.True(t, strings.HasSuffix(stdout, "nerdctl-stdout-end\n"), "stdout is missing its final marker")
-	assert.True(t, strings.Contains(stderr, "nerdctl-stderr-end\n"), "stderr is missing its final marker")
+	for _, stream := range []struct{ name, output string }{{"stdout", stdout}, {"stderr", stderr}} {
+		seen := make([]bool, nerdctlBurstRecords+1)
+		count, last, duplicates, malformed := 0, 0, 0, 0
+		prefix := "nerdctl-" + stream.name + "-record "
+		end := "nerdctl-" + stream.name + "-end"
+		marker := strings.Contains(stream.output, "\n"+end+"\n")
+		for line := range strings.SplitSeq(stream.output, "\n") {
+			if record, ok := strings.CutPrefix(line, prefix); ok {
+				number, err := strconv.Atoi(record)
+				if err != nil || number <= 0 || number > nerdctlBurstRecords {
+					malformed++
+					continue
+				}
+				if seen[number] {
+					duplicates++
+				} else {
+					count++
+				}
+				seen[number], last = true, number
+			}
+		}
+		firstMissing := 0
+		for number := 1; number <= nerdctlBurstRecords; number++ {
+			if !seen[number] {
+				firstMissing = number
+				break
+			}
+		}
+		t.Logf("%s: records=%d/%d first missing=%d last received=%d duplicates=%d malformed=%d end=%t",
+			stream.name, count, nerdctlBurstRecords, firstMissing, last, duplicates, malformed, marker)
+		assert.Equal(t, nerdctlBurstRecords, count, "%s records", stream.name)
+		assert.Zero(t, duplicates, "%s duplicate records", stream.name)
+		assert.Zero(t, malformed, "%s malformed records", stream.name)
+		assert.True(t, marker, "%s is missing its final marker", stream.name)
+	}
 }
