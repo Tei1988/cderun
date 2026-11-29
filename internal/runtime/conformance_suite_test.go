@@ -256,6 +256,19 @@ func RunConformanceTests(t *testing.T, factory func(t *testing.T) ContainerRunti
 		require.NoError(t, err)
 
 		id, err := rt.CreateContainer(ctx, cfg)
+		removed := false
+		if id != "" {
+			defer func() {
+				if removed {
+					return
+				}
+				ctxClean, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				if err := rt.RemoveContainer(ctxClean, id); err != nil {
+					t.Errorf("cleanup failed for container %q: %v", id, err)
+				}
+			}()
+		}
 		if err != nil && os.Getenv("CI") != "true" {
 			msg := strings.ToLower(err.Error())
 			if (strings.Contains(msg, "failed to mount") || strings.Contains(msg, "failed to unmount")) &&
@@ -267,13 +280,7 @@ func RunConformanceTests(t *testing.T, factory func(t *testing.T) ContainerRunti
 			}
 		}
 		require.NoError(t, err)
-		assert.NotEmpty(t, id)
-
-		defer func() {
-			ctxClean, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			_ = rt.RemoveContainer(ctxClean, id)
-		}()
+		require.NotEmpty(t, id)
 
 		err = rt.StartContainer(ctx, id)
 		if err != nil && os.Getenv("CI") != "true" {
@@ -298,7 +305,8 @@ func RunConformanceTests(t *testing.T, factory func(t *testing.T) ContainerRunti
 		assert.Equal(t, 0, exitCode)
 
 		err = rt.RemoveContainer(ctx, id)
-		assert.NoError(t, err)
+		removed = err == nil
+		require.NoError(t, err, "failed to remove container %q", id)
 	})
 }
 
