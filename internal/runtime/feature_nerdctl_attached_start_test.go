@@ -107,7 +107,7 @@ func TestUnit_NerdctlAttachedStart_ReattachAfterCancellation(t *testing.T) {
 }
 
 // See docs/features/multi-runtime-support.md under nerdctl (CLI-Based Engine).
-func TestUnit_NerdctlAttachedStart_ForceRemoveWithBlockedOutput(t *testing.T) {
+func TestUnit_NerdctlAttachedStart_WaitAndRemoveWithBlockedOutput(t *testing.T) {
 	t.Parallel()
 
 	execPath := filepath.Join(t.TempDir(), "nerdctl")
@@ -115,6 +115,7 @@ func TestUnit_NerdctlAttachedStart_ForceRemoveWithBlockedOutput(t *testing.T) {
 case "$1" in
     start) printf output ;;
     inspect) echo exited ;;
+    wait) echo 23 ;;
     rm) test "$2" = --force ;;
     *) exit 1 ;;
 esac
@@ -142,6 +143,9 @@ esac
 	case <-ctx.Done():
 		t.Fatal("writer did not receive output")
 	}
+	code, err := rt.WaitContainer(ctx, "blocked-id")
+	require.NoError(t, err)
+	assert.Equal(t, 23, code)
 	require.NoError(t, rt.RemoveContainer(ctx, "blocked-id"))
 }
 

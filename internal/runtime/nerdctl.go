@@ -57,9 +57,8 @@ type nerdctlAttachment struct {
 	start     chan struct{}
 	launched  chan struct{}
 	stopped   chan struct{}
-	done      chan struct{}
 	launchErr error // published by closing launched
-	waitErr   error // published by closing done
+	waitErr   error // published by closing stopped
 }
 
 // NewNerdctlRuntime creates a new NerdctlRuntime instance.
@@ -275,7 +274,7 @@ func (r *NerdctlRuntime) awaitAttachedStart(ctx context.Context, containerID str
 	defer ticker.Stop()
 	for {
 		select {
-		case <-attachment.done:
+		case <-attachment.stopped:
 			return r.checkAttachedExit(ctx, containerID, attachment.waitErr)
 		default:
 		}
@@ -284,13 +283,13 @@ func (r *NerdctlRuntime) awaitAttachedStart(ctx context.Context, containerID str
 			return err
 		}
 		switch status {
-		case "running", "stopped", "exited", "paused", "pausing", "restarting":
+		case "running", "paused", "pausing":
 			return nil
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-attachment.done:
+		case <-attachment.stopped:
 			return r.checkAttachedExit(ctx, containerID, attachment.waitErr)
 		case <-ticker.C:
 		}
@@ -336,12 +335,12 @@ func (r *NerdctlRuntime) WaitContainer(ctx context.Context, containerID string) 
 		return -1, err
 	}
 	if attachment != nil {
-		// nerdctl wait requires an existing task. Once the attached command
-		// exits, wait can recover the workload status or report a startup failure.
+		// The attached command must finish before retrieving the workload status.
+		// A stalled stream writer must not delay that result.
 		select {
 		case <-ctx.Done():
 			return -1, ctx.Err()
-		case <-attachment.done:
+		case <-attachment.stopped:
 		}
 		if attachment.launchErr != nil {
 			return -1, attachment.launchErr
@@ -444,7 +443,8 @@ func (r *NerdctlRuntime) attachment(containerID string) (*nerdctlAttachment, err
 	return r.attachments[containerID], nil
 }
 
-// AttachContainer attaches stdio streams to a container.
+// AttachContainer registers non-interactive streams before StartContainer.
+// Interactive and TTY sessions use the standalone attach command.
 func (r *NerdctlRuntime) AttachContainer(ctx context.Context, containerID string, tty bool, stdin io.Reader, stdout, stderr io.Writer, ready chan<- struct{}) error {
 	if !tty && stdin == nil {
 		return r.attachOnStart(ctx, containerID, stdout, stderr, ready)
@@ -487,7 +487,6 @@ func (r *NerdctlRuntime) attachOnStart(ctx context.Context, containerID string, 
 		start:    make(chan struct{}),
 		launched: make(chan struct{}),
 		stopped:  make(chan struct{}),
-		done:     make(chan struct{}),
 	}
 
 	r.attachMu.Lock()
@@ -512,7 +511,6 @@ func (r *NerdctlRuntime) attachOnStart(ctx context.Context, containerID string, 
 		close(ready)
 	}
 	r.attachMu.Unlock()
-	defer close(attachment.done)
 
 	select {
 	case <-ctx.Done():
@@ -541,13 +539,12 @@ func (r *NerdctlRuntime) attachOnStart(ctx context.Context, containerID string, 
 		return attachment.launchErr
 	}
 	attachment.waitErr = cmd.Wait()
-	close(attachment.stopped)
-	drainErr := drain()
 	if err := ctx.Err(); err != nil {
 		attachment.waitErr = err
 	}
-	if drainErr != nil {
-		return drainErr
+	close(attachment.stopped)
+	if err := drain(); err != nil {
+		return err
 	}
 	if _, ok := errors.AsType[*exec.ExitError](attachment.waitErr); ok {
 		// WaitContainer distinguishes a workload exit from an engine error.
