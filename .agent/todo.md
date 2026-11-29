@@ -114,6 +114,7 @@ AI 開発エージェントが個別タスクとして着手できるよう構�
 | T107 | 実 nerdctl CLI を共通ランタイムテストに追加 | テスト/CI | 高 | 中 | - | - |
 | T108 | Docker CLI アダプタと実バイナリテストを追加 | 機能/テスト | 中 | 中 | あり | - |
 | T109 | Podman CLI アダプタと実バイナリテストを追加 | 機能/テスト | 中 | 中 | あり | - |
+| T110 | nerdctl CLI の起動と標準入出力の接続を修正 | バグ | 高 | 中 | - | - |
 
 ---
 
@@ -160,6 +161,7 @@ AI 開発エージェントが個別タスクとして着手できるよう構�
 
 ## T107: 実 nerdctl CLI を共通ランタイムテストに追加
 
+- 前提: T110 で、実 `nerdctl` による起動・標準入出力・終了コードの契約を満たすこと。
 - 対象: `internal/runtime`、`internal/command`、`scripts/test-runtime.sh`、CI のランタイムジョブ。
 - ホストの実 `nerdctl` と containerd を使い、既存の共通ライフサイクルと CLI E2E を実行する。CI は利用するバイナリのバージョンを記録する。
 - CLI E2E は既存の共通ケースを再利用する。engine ごとに対応が異なる機能は、対応する結果または明示的なエラーを検証する。
@@ -181,3 +183,12 @@ AI 開発エージェントが個別タスクとして着手できるよう構�
 - 前提: T108 で使った共通テストを再利用できること。
 - ホストの `podman` コマンドに処理を委譲する経路を追加する。対応機能と CLI 経路の選択方法を [マルチランタイム仕様](../docs/features/multi-runtime-support.md) に記載する。
 - 完了条件: cderun から実 `podman` バイナリを呼び、共通ライフサイクル、CLI E2E、rootless での実行を含む Podman CLI 固有ケースを検証する。
+
+---
+
+## T110: nerdctl CLI の起動と標準入出力の接続を修正
+
+- 対象: `internal/runtime/nerdctl.go` と関連テスト。実行順序は `internal/command/root.go` と Control Socket 経由の呼び出しも確認する。
+- `nerdctl attach` と `nerdctl start` を別プロセスとして実行している。上流の [nerdctl コマンドリファレンス](https://github.com/containerd/nerdctl/blob/main/docs/command-reference.md#-nerdctl-attach) では、`start --attach` を使わずに起動したコンテナへの Attach は非対応とされている。
+- コンテナ起動とストリーム接続を `nerdctl` がサポートする方法で協調させる。ストリームを接続せずに使うライフサイクル、起動エラー、キャンセル後の後片付けも検証する。
+- 完了条件: 実バイナリを使った再現ケースで、短命なコマンドの標準出力と標準エラー、パイプ入力、非ゼロ終了コードを確認する。Control Socket 経由でも非対話コマンドの出力と終了コードが届く。共通テストと CI への組み込みは T107 で行う。
