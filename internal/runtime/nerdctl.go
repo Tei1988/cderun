@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -54,6 +55,7 @@ type nerdctlAttachment struct {
 	startOnce sync.Once
 	start     chan struct{}
 	launched  chan struct{}
+	stopped   chan struct{}
 	done      chan struct{}
 	launchErr error // published by closing launched
 	waitErr   error // published by closing done
@@ -296,7 +298,7 @@ func (r *NerdctlRuntime) awaitAttachedStart(ctx context.Context, containerID str
 
 func (r *NerdctlRuntime) inspectStatus(ctx context.Context, containerID string) (string, error) {
 	args := append(r.baseArgs(), "inspect", "--format={{.State.Status}}", "--", containerID)
-	out, err := exec.CommandContext(ctx, r.execPath, args...).Output()
+	out, err := exec.CommandContext(ctx, r.execPath, args...).Output() //nolint:gosec // The host selects the executable and the ID is positional.
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
@@ -404,7 +406,7 @@ func (r *NerdctlRuntime) RemoveContainer(ctx context.Context, containerID string
 	if attachment != nil {
 		attachment.cancel()
 		select {
-		case <-attachment.done:
+		case <-attachment.stopped:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -483,6 +485,7 @@ func (r *NerdctlRuntime) attachOnStart(ctx context.Context, containerID string, 
 		cancel:   cancel,
 		start:    make(chan struct{}),
 		launched: make(chan struct{}),
+		stopped:  make(chan struct{}),
 		done:     make(chan struct{}),
 	}
 
@@ -513,32 +516,76 @@ func (r *NerdctlRuntime) attachOnStart(ctx context.Context, containerID string, 
 	select {
 	case <-ctx.Done():
 		attachment.launchErr = ctx.Err()
+		r.attachMu.Lock()
+		if r.attachments[containerID] == attachment {
+			delete(r.attachments, containerID)
+		}
+		r.attachMu.Unlock()
 		close(attachment.launched)
+		close(attachment.stopped)
 		return attachment.launchErr
 	case <-attachment.start:
 	}
 
 	args := append(r.baseArgs(), "start", "--attach", "--", containerID)
-	cmd := exec.CommandContext(ctx, r.execPath, args...)
+	cmd := exec.CommandContext(ctx, r.execPath, args...) //nolint:gosec // The host selects the executable and the ID is positional.
 	isolateNerdctlProcessGroup(cmd)
-	cmd.Stdout, cmd.Stderr = stdout, stderr
-	if err := cmd.Start(); err != nil {
+	drain, err := startNerdctlWithStreams(cmd, stdout, stderr)
+	if err != nil {
 		attachment.launchErr = fmt.Errorf("nerdctl start --attach failed: %w", err)
 	}
 	close(attachment.launched)
 	if attachment.launchErr != nil {
+		close(attachment.stopped)
 		return attachment.launchErr
 	}
 	attachment.waitErr = cmd.Wait()
+	close(attachment.stopped)
+	drainErr := drain()
 	if err := ctx.Err(); err != nil {
 		attachment.waitErr = err
 	}
-	var exitErr *exec.ExitError
-	if errors.As(attachment.waitErr, &exitErr) {
+	if drainErr != nil {
+		return drainErr
+	}
+	if _, ok := errors.AsType[*exec.ExitError](attachment.waitErr); ok {
 		// WaitContainer distinguishes a workload exit from an engine error.
 		return nil
 	}
 	return attachment.waitErr
+}
+
+// Use file descriptors for the child streams so cmd.Wait reaps the process
+// independently of a client that has stopped reading.
+func startNerdctlWithStreams(cmd *exec.Cmd, stdout, stderr io.Writer) (func() error, error) {
+	outRead, outWrite, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	defer outWrite.Close() //nolint:errcheck
+	errRead, errWrite, err := os.Pipe()
+	if err != nil {
+		return nil, errors.Join(err, outRead.Close())
+	}
+	defer errWrite.Close() //nolint:errcheck
+	cmd.Stdout, cmd.Stderr = outWrite, errWrite
+	if err := cmd.Start(); err != nil {
+		return nil, errors.Join(err, outRead.Close(), errRead.Close())
+	}
+	results := make(chan error, 2)
+	go copyNerdctlStream(stdout, outRead, results)
+	go copyNerdctlStream(stderr, errRead, results)
+	return func() error {
+		return errors.Join(<-results, <-results)
+	}, nil
+}
+
+func copyNerdctlStream(dst io.Writer, src *os.File, results chan<- error) {
+	if dst == nil {
+		dst = io.Discard
+	}
+	_, err := io.Copy(dst, src)
+	results <- errors.Join(err, src.Close())
 }
 
 // ResizeContainerTTY resizes container TTY using nerdctl container exec or resize if supported.
