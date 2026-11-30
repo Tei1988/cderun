@@ -259,6 +259,12 @@ done
 
 case "$cmd" in
     start)
+        if [ "$target" = "attached-id" ]; then
+            [ "$#" -eq 3 ] && [ "$1" = "--attach" ] && [ "$2" = "--" ] || exit 125
+            echo "workload stdout"
+            echo "workload stderr" >&2
+            exit 1
+        fi
         if [ "$target" = "bad-id" ]; then
             echo "no such container" >&2
             exit 1
@@ -272,6 +278,9 @@ case "$cmd" in
             exit 1
         elif [ "$target" = "invalid-code" ]; then
             echo "not-a-number"
+            exit 0
+        elif [ "$target" = "attached-id" ]; then
+            echo "42"
             exit 0
         fi
         echo "0"
@@ -294,7 +303,11 @@ case "$cmd" in
         exit 0
         ;;
     inspect)
-        if [ "$target" = "running-id" ]; then
+        if [ "$target" = "attached-id" ]; then
+            [ "$1" = "--format={{.State.Status}}" ] || exit 125
+            echo "exited"
+            exit 0
+        elif [ "$target" = "running-id" ]; then
             echo "true 0"
             exit 0
         elif [ "$target" = "stopped-id" ]; then
@@ -318,12 +331,6 @@ case "$cmd" in
             exit 0
         fi
         exit 1
-        ;;
-    attach)
-        if [ "$target" = "bad-id" ]; then
-            exit 1
-        fi
-        exit 0
         ;;
     *)
         exit 1
@@ -387,12 +394,28 @@ esac
 	require.NoError(t, err)
 	assert.Equal(t, []string{"c1", "c2"}, pruned)
 
-	// 7. AttachContainer
+	// 7. Attach before StartContainer and recover the workload status with WaitContainer.
+	attachCtx, cancelAttach := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelAttach()
 	ready := make(chan struct{})
-	var stdout bytes.Buffer
-	assert.NoError(t, rt.AttachContainer(ctx, "c123", false, nil, &stdout, nil, ready))
-	_, isClosed := <-ready
-	assert.False(t, isClosed)
+	attachDone := make(chan error, 1)
+	var stdout, stderr bytes.Buffer
+	go func() {
+		attachDone <- rt.AttachContainer(attachCtx, "attached-id", false, nil, &stdout, &stderr, ready)
+	}()
+	select {
+	case <-ready:
+	case <-attachCtx.Done():
+		t.Fatal("attachment did not become ready before startup")
+	}
+	require.NoError(t, rt.StartContainer(attachCtx, "attached-id"))
+	code, err = rt.WaitContainer(attachCtx, "attached-id")
+	require.NoError(t, err)
+	assert.Equal(t, 42, code)
+	require.NoError(t, <-attachDone)
+	assert.Equal(t, "workload stdout\n", stdout.String())
+	assert.Equal(t, "workload stderr\n", stderr.String())
+	require.NoError(t, rt.RemoveContainer(attachCtx, "attached-id"))
 
 	// 8. ResizeContainerTTY
 	assert.NoError(t, rt.ResizeContainerTTY(ctx, "c123", 24, 80))

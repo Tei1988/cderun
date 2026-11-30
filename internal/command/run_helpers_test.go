@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -17,7 +18,7 @@ func runCderun(args ...string) (stdout, stderr string, exitCode int, err error) 
 }
 
 func runCderunCore(stdin io.Reader, args ...string) (stdout, stderr string, exitCode int, err error) {
-	var outBuf, errBuf bytes.Buffer
+	var outBuf, errBuf testOutputBuffer
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -44,6 +45,24 @@ func runCderunCore(stdin io.Reader, args ...string) (stdout, stderr string, exit
 	}
 
 	return outBuf.String(), errBuf.String(), capturedExitCode, execErr
+}
+
+// A runtime stream and the command logger can write to stderr concurrently.
+type testOutputBuffer struct {
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (b *testOutputBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.Write(p)
+}
+
+func (b *testOutputBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.String()
 }
 
 type stubMountInfoReader struct{}

@@ -111,6 +111,12 @@ AI 開発エージェントが個別タスクとして着手できるよう構�
 | T104 | ネスト実行で `{{BASE_HOME}}` 由来のマウント source が OverlayFS upperdir で汚染される | バグ | 高 | 小 | あり | DONE |
 | T105 | 実ランタイムテストおよびコンフォーマンスハーネスのドキュメント更新 | ドキュメント | 中 | 小 | - | DONE |
 | T106 | 実ランタイムテストのソケット解決とコンテナ後片付けの修正 | バグ | 中 | 小 | - | DONE |
+| T107 | 実 nerdctl CLI を共通ランタイムテストに追加 | テスト/CI | 高 | 中 | - | - |
+| T108 | Docker CLI アダプタと実バイナリテストを追加 | 機能/テスト | 中 | 中 | あり | - |
+| T109 | Podman CLI アダプタと実バイナリテストを追加 | 機能/テスト | 中 | 中 | あり | - |
+| T110 | nerdctl CLI の非対話起動と標準出力・標準エラーの接続を修正 | バグ | 高 | 中 | - | - |
+| T111 | nerdctl CLI のパイプ入力と対話起動を修正 | バグ | 高 | 中 | - | - |
+| T112 | nerdctl の再起動時に Attach 対象タスクの終了コードを保持 | バグ | 高 | 中 | - | - |
 
 ---
 
@@ -152,3 +158,56 @@ AI 開発エージェントが個別タスクとして着手できるよう構�
 
 - 対象領域の `*coverage*` ファイルが消え、対応する振る舞いテストが仕様参照コメント付きで存在する
 - mutation score が置き換え前より悪化していない
+
+---
+
+## T107: 実 nerdctl CLI を共通ランタイムテストに追加
+
+- 前提: T110 で非対話実行と出力・終了コード、T111 で標準入力の契約を満たすこと。
+- 対象: `internal/runtime`、`internal/command`、`scripts/test-runtime.sh`、CI のランタイムジョブ。
+- ホストの実 `nerdctl` と containerd を使い、既存の共通ライフサイクルと CLI E2E を実行する。CI は利用するバイナリのバージョンを記録する。
+- CLI E2E は既存の共通ケースを再利用する。engine ごとに対応が異なる機能は、対応する結果または明示的なエラーを検証する。
+- 非対話ネスト実行では、子コンテナの起動に加えて Control Socket 経由でホストの `nerdctl` に処理を委譲したことを確認する。
+- 完了条件: 既存の実ランタイムジョブと同じ条件で CI が実行し、共通ケースと nerdctl 固有ケースが通る。必要なバイナリやデーモンが使えない場合は CI を失敗させる。
+
+---
+
+## T108: Docker CLI アダプタと実バイナリテストを追加
+
+- 前提: T107 の共通テストの構成を再利用できること。
+- ホストの `docker` コマンドに処理を委譲する経路を追加する。対応機能と CLI 経路の選択方法を [マルチランタイム仕様](../docs/features/multi-runtime-support.md) に記載する。
+- 完了条件: cderun から実 `docker` バイナリを呼び、共通ライフサイクル、CLI E2E、Docker CLI 固有の引数処理を検証する。
+
+---
+
+## T109: Podman CLI アダプタと実バイナリテストを追加
+
+- 前提: T108 で使った共通テストを再利用できること。
+- ホストの `podman` コマンドに処理を委譲する経路を追加する。対応機能と CLI 経路の選択方法を [マルチランタイム仕様](../docs/features/multi-runtime-support.md) に記載する。
+- 完了条件: cderun から実 `podman` バイナリを呼び、共通ライフサイクル、CLI E2E、rootless での実行を含む Podman CLI 固有ケースを検証する。
+
+---
+
+## T110: nerdctl CLI の非対話起動と標準出力・標準エラーの接続を修正
+
+- 対象: `internal/runtime/nerdctl.go` と関連テスト。実行順序は `internal/command/root.go` と Control Socket 経由の呼び出しも確認する。
+- `nerdctl attach` と `nerdctl start` を別プロセスとして実行している。上流の [nerdctl コマンドリファレンス](https://github.com/containerd/nerdctl/blob/main/docs/command-reference.md#-nerdctl-attach) では、`start --attach` を使わずに起動したコンテナへの Attach は非対応とされている。
+- stdin と TTY を使わない実行で、コンテナ起動と出力の接続を `nerdctl start --attach` で協調させる。ストリームを接続せずに使うライフサイクル、起動エラー、キャンセル後の後片付けも検証する。
+- 完了条件: 実バイナリを使った再現ケースで、短命なコマンドの標準出力、標準エラー、非ゼロ終了コードを確認する。Control Socket 経由でも非対話コマンドの出力と終了コードが届く。
+
+---
+
+## T111: nerdctl CLI のパイプ入力と対話起動を修正
+
+- 前提: T110 の非対話テストと実バイナリの検証環境を再利用する。
+- nerdctl v2.4.2 の [起動処理](https://github.com/containerd/nerdctl/blob/v2.4.2/pkg/containerutil/containerutil.go#L243-L259) と [ストリーム選択](https://github.com/containerd/nerdctl/blob/v2.4.2/pkg/taskutil/taskutil.go#L245-L255) では、`start --attach --interactive` でも TTY なしの stdin が対象に含まれない。
+- `nerdctl run --interactive` など、上流が stdin を接続する経路を実バイナリで確認する。その上で、コンテナ ID の追跡、EOF、終了コード、キャンセル時の削除を維持できる起動方法を実装する。
+- 完了条件: 実バイナリで、パイプのデータと EOF がコンテナに届き、コマンドの終了コードが返ることを確認する。TTY 実行とキャンセル後の後片付けも確認する。共通テストと CI への組み込みは T107 で行う。
+
+---
+
+## T112: nerdctl の再起動時に Attach 対象タスクの終了コードを保持
+
+- `nerdctl start --attach` は対象タスクの非ゼロ終了をエラーにするが、nerdctl v2.4.2 の [複数コンテナ向け処理](https://github.com/containerd/nerdctl/blob/v2.4.2/pkg/idutil/containerwalker/containerwalker.go#L77-L94) がエラーを文字列に集約する。その後の `nerdctl wait` はコンテナ ID から現在のタスクを引き直すため、再起動すると元の出力に対応する終了コードを取得できない場合がある。
+- 対象タスクの終了イベントまたは CLI が提供する機械可読な手段で、そのタスクの終了結果を取得する。ワークロードの stderr と nerdctl 本体の起動エラーを区別できることを検証する。
+- 完了条件: `on-failure` でタスクが再起動しても、最初に Attach したタスクの標準出力・標準エラーと終了コードが一致する。起動失敗は引き続き実行エラーとして報告する。
