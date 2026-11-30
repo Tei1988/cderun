@@ -51,7 +51,7 @@ func TestRuntime_Nerdctl_AttachedStart(t *testing.T) {
 		for _, exitCode := range exitCodes {
 			t.Run(fmt.Sprintf("burst comparison %d exit %d", attempt, exitCode), func(t *testing.T) {
 				direct := func(t *testing.T) { testNerdctlBurst(t, true, exitCode) }
-				cderun := func(t *testing.T) { testCderunNerdctlBurst(t, exitCode) }
+				cderun := func(t *testing.T) { testCderunContainerdBurst(t, exitCode) }
 				if attempt%2 == 0 {
 					t.Run("direct nerdctl", direct)
 					t.Run("cderun", cderun)
@@ -87,11 +87,26 @@ func TestRuntime_Nerdctl_AttachedStart(t *testing.T) {
 	})
 }
 
-func testCderunNerdctlBurst(t *testing.T, exitCode int) {
+// TestRuntime_ContainerdAPI_BurstStreams runs the same workload as the nerdctl CLI comparison.
+func TestRuntime_ContainerdAPI_BurstStreams(t *testing.T) {
+	if os.Getenv("CDERUN_ENGINE") != "containerd" {
+		t.Skip("requires the containerd API engine")
+	}
+	for attempt := 1; attempt <= 2; attempt++ {
+		for _, exitCode := range []int{0, 23} {
+			t.Run(fmt.Sprintf("burst %d exit %d", attempt, exitCode), func(t *testing.T) {
+				testCderunContainerdBurst(t, exitCode)
+			})
+		}
+	}
+}
+
+func testCderunContainerdBurst(t *testing.T, exitCode int) {
+	t.Helper()
 	captureDir := t.TempDir()
 	started := time.Now()
 	stdout, stderr, code, err := runCderun(
-		"--image", testImage, "--network", "none", "--tty=false", "--interactive=false",
+		"--image", testImage, "--network", "host", "--tty=false", "--interactive=false",
 		"--log-level", "trace", "--log-format", "text", "--log-timestamp=true",
 		"--mount", nerdctlBurstMount(captureDir),
 		"alpine", "sh", "-c", nerdctlBurstCommand, "burst", strconv.Itoa(nerdctlBurstRecords), strconv.Itoa(exitCode),
@@ -138,7 +153,7 @@ func testNerdctlBurst(t *testing.T, attach bool, exitCode int) {
 	if !attach {
 		createArgs = []string{"run", "--detach"}
 	}
-	createArgs = append(createArgs, "--net=none", "--mount", nerdctlBurstMount(captureDir),
+	createArgs = append(createArgs, "--net=host", "--mount", nerdctlBurstMount(captureDir),
 		"--", testImage, "sh", "-c", nerdctlBurstCommand, "burst", strconv.Itoa(nerdctlBurstRecords), strconv.Itoa(exitCode))
 	idOutput, err := command(ctx, createArgs...).Output()
 	t.Logf("nerdctl %s (attach=%t): %s", createArgs[0], attach, time.Since(started))
