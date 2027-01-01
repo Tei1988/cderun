@@ -132,6 +132,8 @@ Because the container runtime daemon runs on the **Base Host** (Level 0), any di
 
 `cderun` implements **Reverse Path Resolution** to map container-local paths back to original host paths.
 
+Bind mount and device sources use this mapping. Mount targets and device destinations skip reverse resolution throughout expression evaluation (including `find_dir` and anchor validation). They retain the original host context for variable expansion. Nested execution must not implicitly resolve a relative destination against the Execution Host working directory.
+
 ### Resolution Steps
 
 1. **Verify Nest Level**: Checks if `Level >= 1`. If execution is on the Base Host (Level 0), path translation is skipped.

@@ -96,7 +96,7 @@ func TestExpressionResolver_ConcurrentResolutionAndCache(t *testing.T) {
 					assert.NoError(t, statErr)
 					assert.NotNil(t, info)
 				case 4:
-					childResolver := resolver.WithoutHostContext()
+					childResolver := resolver.WithoutReverseResolution()
 					res, resolveErr := childResolver.ResolveString("child-{{file:VERSION}}")
 					assert.NoError(t, resolveErr)
 					assert.Equal(t, "child-2.5.0", res)
@@ -156,7 +156,7 @@ func TestExpressionResolver_MaxDirectiveFileSizeBoundaries(t *testing.T) {
 		require.NoError(t, err)
 
 		// Create child resolver BEFORE parent records sticky error so child shares the same cache with nil sticky error
-		childResolver := resolver.WithoutHostContext()
+		childResolver := resolver.WithoutReverseResolution()
 
 		// First call on parent triggers stat size check failure and caches error in shared fileCache
 		_, firstErr := resolver.ResolveString("{{file:oversized.txt}}")
@@ -182,7 +182,7 @@ func TestExpressionResolver_MaxDirectiveFileSizeBoundaries(t *testing.T) {
 	})
 }
 
-func TestExpressionResolver_WithoutHostContextSharedStatePropagation(t *testing.T) {
+func TestExpressionResolver_WithoutReverseResolutionSharedStatePropagation(t *testing.T) {
 	t.Parallel()
 
 	mockFS := &MockFileSystem{
@@ -211,9 +211,9 @@ func TestExpressionResolver_WithoutHostContextSharedStatePropagation(t *testing.
 	mockFS.ReadFileErr = errors.New("unexpected file-cache miss")
 	mockFS.mu.Unlock()
 
-	// Derive child resolver without host context
-	childResolver := parentResolver.WithoutHostContext()
-	require.Nil(t, childResolver.HostContext)
+	// Derive a resolver for container destinations
+	childResolver := parentResolver.WithoutReverseResolution()
+	require.Same(t, parentResolver.HostContext, childResolver.HostContext)
 	require.NoError(t, childResolver.Error())
 
 	// Child should hit the cached entry populated by parent and bypass ReadFile
@@ -221,9 +221,9 @@ func TestExpressionResolver_WithoutHostContextSharedStatePropagation(t *testing.
 	require.NoError(t, childErr)
 	assert.Equal(t, "shared_content", childRes)
 
-	// Confirm nil WithoutHostContext safe call
+	// Confirm nil WithoutReverseResolution safe call
 	var nilResolver *ExpressionResolver
-	assert.Nil(t, nilResolver.WithoutHostContext())
+	assert.Nil(t, nilResolver.WithoutReverseResolution())
 }
 
 func TestExpressionResolver_StatErrorVsReadErrorFallback(t *testing.T) {

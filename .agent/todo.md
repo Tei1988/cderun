@@ -114,9 +114,16 @@ AI 開発エージェントが個別タスクとして着手できるよう構�
 | T107 | 実 nerdctl CLI を共通ランタイムテストに追加 | テスト/CI | 高 | 中 | - | - |
 | T108 | Docker CLI アダプタと実バイナリテストを追加 | 機能/テスト | 中 | 中 | あり | - |
 | T109 | Podman CLI アダプタと実バイナリテストを追加 | 機能/テスト | 中 | 中 | あり | - |
-| T110 | nerdctl CLI の非対話起動と標準出力・標準エラーの接続を修正 | バグ | 高 | 中 | - | - |
-| T111 | nerdctl CLI のパイプ入力と対話起動を修正 | バグ | 高 | 中 | - | - |
-| T112 | nerdctl の再起動時に Attach 対象タスクの終了コードを保持 | バグ | 高 | 中 | - | - |
+| T110 | gosec の指摘を解消 | 改善 | 高 | 中 | - | - |
+| T111 | errcheck・errorlint・exhaustive の指摘を解消 | 改善 | 高 | 中 | - | - |
+| T112 | staticcheck の指摘を解消 | 改善 | 中 | 中 | - | - |
+| T113 | config の modernize 指摘を解消 | 改善 | 中 | 中 | - | - |
+| T114 | config 以外の modernize 指摘を解消 | 改善 | 中 | 中 | - | - |
+| T115 | config の testifylint 指摘を解消 | 改善 | 中 | 中 | - | - |
+| T116 | config 以外の testifylint 指摘を解消 | 改善 | 中 | 中 | - | - |
+| T117 | nerdctl CLI の非対話起動と標準出力・標準エラーの接続を修正 | バグ | 高 | 中 | - | - |
+| T118 | nerdctl CLI のパイプ入力と対話起動を修正 | バグ | 高 | 中 | - | - |
+| T119 | nerdctl の再起動時に Attach 対象タスクの終了コードを保持 | バグ | 高 | 中 | - | - |
 
 ---
 
@@ -163,7 +170,7 @@ AI 開発エージェントが個別タスクとして着手できるよう構�
 
 ## T107: 実 nerdctl CLI を共通ランタイムテストに追加
 
-- 前提: T110 で非対話実行と出力・終了コード、T111 で標準入力の契約を満たすこと。
+- 前提: T117 で非対話実行と出力・終了コード、T118 で標準入力の契約を満たすこと。
 - 対象: `internal/runtime`、`internal/command`、`scripts/test-runtime.sh`、CI のランタイムジョブ。
 - ホストの実 `nerdctl` と containerd を使い、既存の共通ライフサイクルと CLI E2E を実行する。CI は利用するバイナリのバージョンを記録する。
 - CLI E2E は既存の共通ケースを再利用する。engine ごとに対応が異なる機能は、対応する結果または明示的なエラーを検証する。
@@ -188,7 +195,63 @@ AI 開発エージェントが個別タスクとして着手できるよう構�
 
 ---
 
-## T110: nerdctl CLI の非対話起動と標準出力・標準エラーの接続を修正
+## T110: gosec の指摘を解消
+
+- 対象: 全パッケージ。Go 1.27.5、golangci-lint v2.16.0 で対象ルールの指摘を再確認する。
+- 入力検証と権限境界を確認し、挙動変更が必要な場合は仕様と回帰テストを先に確認する。
+- 完了条件: lint 設定とテストを弱めずに対象範囲の該当指摘を解消し、全体テストが通り、全体 lint で新規指摘がないこと。
+
+---
+
+## T111: errcheck・errorlint・exhaustive の指摘を解消
+
+- 対象: 全パッケージ。Go 1.27.5、golangci-lint v2.16.0 で対象ルールの指摘を再確認する。
+- 失敗時の戻り値、後処理、ラップされたエラーと列挙値の扱いを検証する。
+- 完了条件: lint 設定とテストを弱めずに対象範囲の該当指摘を解消し、全体テストが通り、全体 lint で新規指摘がないこと。
+
+---
+
+## T112: staticcheck の指摘を解消
+
+- 対象: 全パッケージ。Go 1.27.5、golangci-lint v2.16.0 で対象ルールの指摘を再確認する。
+- 条件式の評価順とエラー時の挙動を維持する。
+- 完了条件: lint 設定とテストを弱めずに対象範囲の該当指摘を解消し、全体テストが通り、全体 lint で新規指摘がないこと。
+
+---
+
+## T113: config の modernize 指摘を解消
+
+- 対象: internal/config 配下。Go 1.27.5、golangci-lint v2.16.0 で対象ルールの指摘を再確認する。
+- 自動修正の差分を確認し、ポインタの共有や初期値の意味を維持する。
+- 完了条件: lint 設定とテストを弱めずに対象範囲の該当指摘を解消し、全体テストが通り、全体 lint で新規指摘がないこと。
+
+---
+
+## T114: config 以外の modernize 指摘を解消
+
+- 対象: internal/config 以外の全パッケージ。Go 1.27.5、golangci-lint v2.16.0 で対象ルールの指摘を再確認する。
+- エラー型の判定と制御フローを維持する。
+- 完了条件: lint 設定とテストを弱めずに対象範囲の該当指摘を解消し、全体テストが通り、全体 lint で新規指摘がないこと。
+
+---
+
+## T115: config の testifylint 指摘を解消
+
+- 対象: internal/config 配下。Go 1.27.5、golangci-lint v2.16.0 で対象ルールの指摘を再確認する。
+- 期待値と検証項目を維持し、require による早期終了の影響を確認する。
+- 完了条件: lint 設定とテストを弱めずに対象範囲の該当指摘を解消し、全体テストが通り、全体 lint で新規指摘がないこと。
+
+---
+
+## T116: config 以外の testifylint 指摘を解消
+
+- 対象: internal/config 以外の全パッケージ。Go 1.27.5、golangci-lint v2.16.0 で対象ルールの指摘を再確認する。
+- 期待値を維持し、別 goroutine 内での FailNow と後処理の漏れを防ぐ。
+- 完了条件: lint 設定とテストを弱めずに対象範囲の該当指摘を解消し、全体テストが通り、全体 lint で新規指摘がないこと。
+
+---
+
+## T117: nerdctl CLI の非対話起動と標準出力・標準エラーの接続を修正
 
 - 対象: `internal/runtime/nerdctl.go` と関連テスト。実行順序は `internal/command/root.go` と Control Socket 経由の呼び出しも確認する。
 - `nerdctl attach` と `nerdctl start` を別プロセスとして実行している。上流の [nerdctl コマンドリファレンス](https://github.com/containerd/nerdctl/blob/main/docs/command-reference.md#-nerdctl-attach) では、`start --attach` を使わずに起動したコンテナへの Attach は非対応とされている。
@@ -197,16 +260,16 @@ AI 開発エージェントが個別タスクとして着手できるよう構�
 
 ---
 
-## T111: nerdctl CLI のパイプ入力と対話起動を修正
+## T118: nerdctl CLI のパイプ入力と対話起動を修正
 
-- 前提: T110 の非対話テストと実バイナリの検証環境を再利用する。
+- 前提: T117 の非対話テストと実バイナリの検証環境を再利用する。
 - nerdctl v2.4.2 の [起動処理](https://github.com/containerd/nerdctl/blob/v2.4.2/pkg/containerutil/containerutil.go#L243-L259) と [ストリーム選択](https://github.com/containerd/nerdctl/blob/v2.4.2/pkg/taskutil/taskutil.go#L245-L255) では、`start --attach --interactive` でも TTY なしの stdin が対象に含まれない。
 - `nerdctl run --interactive` など、上流が stdin を接続する経路を実バイナリで確認する。その上で、コンテナ ID の追跡、EOF、終了コード、キャンセル時の削除を維持できる起動方法を実装する。
 - 完了条件: 実バイナリで、パイプのデータと EOF がコンテナに届き、コマンドの終了コードが返ることを確認する。TTY 実行とキャンセル後の後片付けも確認する。共通テストと CI への組み込みは T107 で行う。
 
 ---
 
-## T112: nerdctl の再起動時に Attach 対象タスクの終了コードを保持
+## T119: nerdctl の再起動時に Attach 対象タスクの終了コードを保持
 
 - `nerdctl start --attach` は対象タスクの非ゼロ終了をエラーにするが、nerdctl v2.4.2 の [複数コンテナ向け処理](https://github.com/containerd/nerdctl/blob/v2.4.2/pkg/idutil/containerwalker/containerwalker.go#L77-L94) がエラーを文字列に集約する。その後の `nerdctl wait` はコンテナ ID から現在のタスクを引き直すため、再起動すると元の出力に対応する終了コードを取得できない場合がある。
 - 対象タスクの終了イベントまたは CLI が提供する機械可読な手段で、そのタスクの終了結果を取得する。ワークロードの stderr と nerdctl 本体の起動エラーを区別できることを検証する。

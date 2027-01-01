@@ -24,3 +24,5 @@ cderun
 *.orig
 .build
 *.rej
+
+.agent-logs

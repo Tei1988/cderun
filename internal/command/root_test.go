@@ -52,6 +52,10 @@ func (m mockFdWriter) Fd() uintptr {
 	return 1
 }
 
+func executeCommandWithoutConfig(args ...string) (string, error) {
+	return executeCommandWithSetup(context.Background(), append([]string{"cderun"}, args...), isolateConfig)
+}
+
 func executeCommand(args ...string) (string, error) {
 	return executeCommandContext(context.Background(), args...)
 }
@@ -65,9 +69,16 @@ func executeCommandRaw(args []string) (string, error) {
 }
 
 func executeCommandRawContext(ctx context.Context, args []string) (string, error) {
+	return executeCommandWithSetup(ctx, args, nil)
+}
+
+func executeCommandWithSetup(ctx context.Context, args []string, setup func(*rootOptions)) (string, error) {
 	var buf bytes.Buffer
 
 	execErr := ExecuteContextWithOptions(ctx, args, func(o *rootOptions, cmd *cobra.Command) {
+		if setup != nil {
+			setup(o)
+		}
 		o.exitFunc = func(int) {}
 		// Default to terminal mode for tests to avoid auto-detection of pipes
 		// unless specifically overridden in a test.
@@ -340,7 +351,7 @@ func TestUnit_Root_Execution_CommandResolution(t *testing.T) {
 	t.Run("dry-run outputs configuration and skips execution", func(t *testing.T) {
 		// Dry-run with YAML (default)
 		// Note: env is masked as [REDACTED] by default because sensitive-env is unset.
-		output, err := executeCommand("--dry-run", "--image", "alpine", "--env", "K=V", "--mount", "type=bind,source=/s,target=/t", "sh", "echo", "hello")
+		output, err := executeCommandWithoutConfig("--dry-run", "--image", "alpine", "--env", "K=V", "--mount", "type=bind,source=/s,target=/t", "sh", "echo", "hello")
 		require.NoError(t, err)
 		assert.Contains(t, output, "image: alpine")
 		assert.Contains(t, output, "command:")
@@ -352,13 +363,13 @@ func TestUnit_Root_Execution_CommandResolution(t *testing.T) {
 		assert.Contains(t, output, "target: /t")
 
 		// Dry-run with JSON
-		output, err = executeCommand("--dry-run", "--dry-run-format", "json", "--image", "alpine", "sh", "echo", "hello")
+		output, err = executeCommandWithoutConfig("--dry-run", "--dry-run-format", "json", "--image", "alpine", "sh", "echo", "hello")
 		require.NoError(t, err)
 		assert.Contains(t, output, "\"image\": \"alpine\"")
 		assert.Contains(t, output, "\"command\": [")
 
 		// Dry-run with simple
-		output, err = executeCommand("--dry-run", "-f", "simple", "--image", "alpine", "--env", "K=V", "--mount", "type=bind,source=/s,target=/t", "--device", "/dev/fuse", "--device", "/dev/snd:/dev/snd:rw", "--memory", "512MiB", "--cpus", "2", "sh", "echo", "hello")
+		output, err = executeCommandWithoutConfig("--dry-run", "-f", "simple", "--image", "alpine", "--env", "K=V", "--mount", "type=bind,source=/s,target=/t", "--device", "/dev/fuse", "--device", "/dev/snd:/dev/snd:rw", "--memory", "512MiB", "--cpus", "2", "sh", "echo", "hello")
 		require.NoError(t, err)
 		assert.Contains(t, output, "Image: alpine")
 		assert.Contains(t, output, "Command: \"echo\" \"hello\"")
@@ -421,6 +432,7 @@ func TestUnit_Root_Flags_MountingAndDevices(t *testing.T) {
 	t.Run("workdir, mount and device flags", func(t *testing.T) {
 		mockRuntime := &runtime.MockRuntime{}
 		err := ExecuteContextWithOptions(context.Background(), []string{"cderun", "--image", "alpine", "--workdir", "/my/workdir", "--mount", "type=bind,source=/h,target=/c,readonly", "--device", "/dev/fuse:/dev/fuse:rm", "sh"}, func(o *rootOptions, cmd *cobra.Command) {
+			isolateConfig(o)
 			o.exitFunc = func(int) {}
 			o.runtimeFactory = func(name, socket string, l *logging.Logger) (runtime.ContainerRuntime, error) {
 				return mockRuntime, nil
