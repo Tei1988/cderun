@@ -38,6 +38,7 @@ func TestUnit_Command_AdvancedWrapperHoisting_DoubleDashAndIntermixed(t *testing
 		}
 
 		err := ExecuteContextWithOptions(context.Background(), args, func(o *rootOptions, cmd *cobra.Command) {
+			o.configLoader = emptyConfigLoader()
 			o.runtimeFactory = func(name, socket string, l *logging.Logger) (runtime.ContainerRuntime, error) {
 				return mockRuntime, nil
 			}

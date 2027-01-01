@@ -24,7 +24,7 @@ func TestUnit_ControlSocket_NerdctlDispatcherWiring(t *testing.T) {
 	realFS := config.RealFileSystem{}
 	localOpts := defaultOptions()
 	localOpts.fs = realFS
-	localOpts.configLoader = config.NewConfigLoaderWithFS(realFS)
+	localOpts.configLoader = emptyConfigLoader()
 
 	nerdctlRt, err := runtime.NewNerdctlRuntime("/run/cderun/nerdctl.sock")
 	require.NoError(t, err)
