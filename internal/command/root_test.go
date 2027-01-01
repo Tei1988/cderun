@@ -53,7 +53,7 @@ func (m mockFdWriter) Fd() uintptr {
 }
 
 func executeCommandWithoutConfig(args ...string) (string, error) {
-	return executeCommandWithLoader(context.Background(), append([]string{"cderun"}, args...), emptyConfigLoader())
+	return executeCommandWithSetup(context.Background(), append([]string{"cderun"}, args...), isolateConfig)
 }
 
 func executeCommand(args ...string) (string, error) {
@@ -69,15 +69,15 @@ func executeCommandRaw(args []string) (string, error) {
 }
 
 func executeCommandRawContext(ctx context.Context, args []string) (string, error) {
-	return executeCommandWithLoader(ctx, args, nil)
+	return executeCommandWithSetup(ctx, args, nil)
 }
 
-func executeCommandWithLoader(ctx context.Context, args []string, loader *config.ConfigLoader) (string, error) {
+func executeCommandWithSetup(ctx context.Context, args []string, setup func(*rootOptions)) (string, error) {
 	var buf bytes.Buffer
 
 	execErr := ExecuteContextWithOptions(ctx, args, func(o *rootOptions, cmd *cobra.Command) {
-		if loader != nil {
-			o.configLoader = loader
+		if setup != nil {
+			setup(o)
 		}
 		o.exitFunc = func(int) {}
 		// Default to terminal mode for tests to avoid auto-detection of pipes
@@ -432,7 +432,7 @@ func TestUnit_Root_Flags_MountingAndDevices(t *testing.T) {
 	t.Run("workdir, mount and device flags", func(t *testing.T) {
 		mockRuntime := &runtime.MockRuntime{}
 		err := ExecuteContextWithOptions(context.Background(), []string{"cderun", "--image", "alpine", "--workdir", "/my/workdir", "--mount", "type=bind,source=/h,target=/c,readonly", "--device", "/dev/fuse:/dev/fuse:rm", "sh"}, func(o *rootOptions, cmd *cobra.Command) {
-			o.configLoader = emptyConfigLoader()
+			isolateConfig(o)
 			o.exitFunc = func(int) {}
 			o.runtimeFactory = func(name, socket string, l *logging.Logger) (runtime.ContainerRuntime, error) {
 				return mockRuntime, nil

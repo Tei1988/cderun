@@ -104,7 +104,7 @@ func TestUnit_Command_MountCderunSocket_RealFS_Integration(t *testing.T) {
 	realFS := config.RealFileSystem{}
 	localOpts := defaultOptions()
 	localOpts.fs = realFS
-	localOpts.configLoader = emptyConfigLoader()
+	isolateConfig(&localOpts)
 
 	mockRt := runtime.NewMockRuntime()
 	mockRt.CreatedContainerID = "container-real-fs-123"

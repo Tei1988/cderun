@@ -37,7 +37,7 @@ func TestUnit_Flags_DockerCompatibilityMapping(t *testing.T) {
 			"--image", "alpine",
 			"alpine", "ls", "-l"}
 		err := ExecuteContextWithOptions(context.Background(), args, func(o *rootOptions, cmd *cobra.Command) {
-			o.configLoader = emptyConfigLoader()
+			isolateConfig(o)
 			o.runtimeFactory = func(name, socket string, l *logging.Logger) (runtime.ContainerRuntime, error) {
 				return mockRuntime, nil
 			}

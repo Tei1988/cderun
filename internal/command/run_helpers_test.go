@@ -17,15 +17,27 @@ func runCderun(args ...string) (stdout, stderr string, exitCode int, err error) 
 }
 
 func runCderunCore(stdin io.Reader, args ...string) (stdout, stderr string, exitCode int, err error) {
-	return runCderunWithLoader(nil, stdin, args...)
+	return runCderunWithSetup(nil, stdin, args...)
 }
 
-// Keep real filesystem operations (including sockets) separate from config discovery.
-func emptyConfigLoader() *config.ConfigLoader {
-	return config.NewConfigLoaderWithFS(&config.MockFileSystem{WD: "/project", HomeDir: "/home/test"})
+type isolatedConfigFS struct {
+	config.FileSystem
 }
 
-func runCderunWithLoader(loader *config.ConfigLoader, stdin io.Reader, args ...string) (stdout, stderr string, exitCode int, err error) {
+func (fs isolatedConfigFS) Getenv(key string) string {
+	if key == "CDERUN_CONFIG" || key == "CDERUN_TOOL_CONFIG" {
+		return ""
+	}
+	return fs.FileSystem.Getenv(key)
+}
+
+// Hide explicit config paths and isolate discovery while preserving socket I/O.
+func isolateConfig(o *rootOptions) {
+	o.configPathEnv = isolatedConfigFS{o.fs}.Getenv
+	o.configLoader = config.NewConfigLoaderWithFS(&config.MockFileSystem{WD: "/project", HomeDir: "/home/test"})
+}
+
+func runCderunWithSetup(setup func(*rootOptions), stdin io.Reader, args ...string) (stdout, stderr string, exitCode int, err error) {
 	var outBuf, errBuf bytes.Buffer
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -33,8 +45,8 @@ func runCderunWithLoader(loader *config.ConfigLoader, stdin io.Reader, args ...s
 
 	capturedExitCode := 0
 	execErr := ExecuteContextWithOptions(ctx, append([]string{"cderun"}, args...), func(o *rootOptions, cmd *cobra.Command) {
-		if loader != nil {
-			o.configLoader = loader
+		if setup != nil {
+			setup(o)
 		}
 		o.exitFunc = func(code int) {
 			capturedExitCode = code
