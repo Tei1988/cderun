@@ -135,12 +135,13 @@ func scanAnchors(s string, buf []anchorRange) []anchorRange {
 
 // ExpressionResolver handles resolution of {{...}} expressions and tilde expansion in config values.
 type ExpressionResolver struct {
-	fs          FileSystem
-	Home        string
-	Pwd         string
-	HostContext *HostContext
-	shared      atomic.Pointer[resolverSharedState]
-	err         error
+	skipReverseResolution bool
+	fs                    FileSystem
+	Home                  string
+	Pwd                   string
+	HostContext           *HostContext
+	shared                atomic.Pointer[resolverSharedState]
+	err                   error
 }
 
 type resolverSharedState struct {
@@ -178,20 +179,19 @@ func (r *ExpressionResolver) Error() error {
 	return r.err
 }
 
-// WithoutHostContext returns a new instance of the resolver with HostContext set to nil.
-// Use this when resolving container-side paths (e.g. mount targets) that should not
-// undergo reverse path resolution.
-func (r *ExpressionResolver) WithoutHostContext() *ExpressionResolver {
+// WithoutReverseResolution preserves base variables while resolving container destinations.
+func (r *ExpressionResolver) WithoutReverseResolution() *ExpressionResolver {
 	if r == nil {
 		return nil
 	}
 	r.ensureShared()
 	res := &ExpressionResolver{
-		fs:          r.fs,
-		Home:        r.Home,
-		Pwd:         r.Pwd,
-		HostContext: nil,
-		err:         r.err,
+		fs:                    r.fs,
+		Home:                  r.Home,
+		Pwd:                   r.Pwd,
+		HostContext:           r.HostContext,
+		skipReverseResolution: true,
+		err:                   r.err,
 	}
 	res.shared.Store(r.shared.Load())
 	return res
@@ -707,7 +707,7 @@ func (r *ExpressionResolver) resolveEnv(input string) (string, error) {
 }
 
 func (r *ExpressionResolver) applyReverseResolution(absPath string) (string, error) {
-	if r.HostContext == nil || r.HostContext.Level == 0 {
+	if r.skipReverseResolution || r.HostContext == nil || r.HostContext.Level == 0 {
 		return absPath, nil
 	}
 

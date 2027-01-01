@@ -48,21 +48,21 @@ func TestUnit_Config_ExpressionResolverDirectivesAndMagicWords(t *testing.T) {
 		},
 	}
 
-	t.Run("without_host_context_cloning", func(t *testing.T) {
+	t.Run("without_reverse_resolution_cloning", func(t *testing.T) {
 		t.Parallel()
 
 		resolver, err := NewExpressionResolverWithFS(hostCtx, mfs)
 		require.NoError(t, err)
 
-		cloned := resolver.WithoutHostContext()
+		cloned := resolver.WithoutReverseResolution()
 		require.NotNil(t, cloned)
-		assert.Nil(t, cloned.HostContext)
+		assert.Same(t, hostCtx, cloned.HostContext)
 		assert.Equal(t, resolver.Home, cloned.Home)
 		assert.Equal(t, resolver.Pwd, cloned.Pwd)
 
-		// Calling WithoutHostContext on nil returns nil
+		// Calling WithoutReverseResolution on nil returns nil
 		var nilResolver *ExpressionResolver
-		assert.Nil(t, nilResolver.WithoutHostContext())
+		assert.Nil(t, nilResolver.WithoutReverseResolution())
 	})
 
 	t.Run("magic_words_base_context_and_defaults", func(t *testing.T) {

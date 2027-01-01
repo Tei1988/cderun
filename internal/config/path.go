@@ -177,8 +177,8 @@ func (mc MountConfig) Resolve(r *ExpressionResolver) (container.Mount, error) {
 		}
 	}
 
-	// Resolve the target using WithoutHostContext to avoid reverse resolution on the target itself.
-	target, err := mc.Target.Resolve(r.WithoutHostContext())
+	// Resolve the target using WithoutReverseResolution to avoid reverse resolution on the target itself.
+	target, err := mc.Target.Resolve(r.WithoutReverseResolution())
 	if err != nil {
 		return container.Mount{}, err
 	}
@@ -288,7 +288,7 @@ func (dc DeviceConfig) Resolve(r *ExpressionResolver) (container.DeviceMapping, 
 	if err != nil {
 		return container.DeviceMapping{}, err
 	}
-	containerPath, err := dc.Destination.Resolve(r.WithoutHostContext())
+	containerPath, err := dc.Destination.Resolve(r.WithoutReverseResolution())
 	if err != nil {
 		return container.DeviceMapping{}, err
 	}
@@ -493,7 +493,7 @@ func ResolvePath(p string, baseDir string, r *ExpressionResolver) (string, error
 	absPath := filepath.Clean(res)
 
 	// Ensure absolute path via fs.Abs ONLY if we are in a nested context (Level > 0)
-	if r != nil && r.HostContext != nil && r.HostContext.Level > 0 {
+	if r != nil && !r.skipReverseResolution && r.HostContext != nil && r.HostContext.Level > 0 {
 		abs, err := fs.Abs(absPath)
 		if err != nil {
 			return "", fmt.Errorf("failed to get absolute path for %q: %w", absPath, err)
@@ -834,10 +834,11 @@ func validateAnchorBoundaries(original, resolved string, r *ExpressionResolver, 
 		// from one anchor resolution doesn't skip subsequent anchor resolutions.
 		// Reusing Home and Pwd from current resolver to avoid redundant syscalls.
 		cleanR := &ExpressionResolver{
-			fs:          r.fs,
-			Home:        r.Home,
-			Pwd:         r.Pwd,
-			HostContext: r.HostContext,
+			fs:                    r.fs,
+			Home:                  r.Home,
+			Pwd:                   r.Pwd,
+			HostContext:           r.HostContext,
+			skipReverseResolution: r.skipReverseResolution,
 		}
 		cleanR.shared.Store(r.shared.Load())
 		anchorPath, err := cleanR.ResolveString(anchor)

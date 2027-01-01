@@ -10,7 +10,7 @@ import (
 func TestUnit_Root_DryRun_SimpleFormat_ExtraExhaustive(t *testing.T) {
 	t.Parallel()
 
-	output, err := executeCommand("--dry-run", "-f", "simple",
+	output, err := executeCommandWithoutConfig("--dry-run", "-f", "simple",
 		"--image", "alpine",
 		"--workdir", "/app",
 		"--user", "nobody",

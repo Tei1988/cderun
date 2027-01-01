@@ -16,7 +16,7 @@ func TestIntegration_Execution_AlpineEcho(t *testing.T) {
 	t.Parallel()
 	t.Run("mount-cderun-path", func(t *testing.T) {
 		customPath := "/tmp/custom-cderun"
-		stdout, _, exitCode, err := runCderun("--image", "public.ecr.aws/docker/library/alpine:latest", "--mount-socket", "--mount-cderun", "--mount-cderun-path", customPath, "--dry-run", "--dry-run-format", "simple", "echo", "hello")
+		stdout, _, exitCode, err := runCderunWithSetup(isolateConfig, nil, "--image", "public.ecr.aws/docker/library/alpine:latest", "--mount-socket", "--mount-cderun", "--mount-cderun-path", customPath, "--dry-run", "--dry-run-format", "simple", "echo", "hello")
 		require.NoError(t, err)
 		assert.Equal(t, 0, exitCode)
 		assert.Contains(t, stdout, "source=\""+customPath+"\",target=\"/usr/local/bin/cderun\"")

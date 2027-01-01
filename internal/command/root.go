@@ -57,6 +57,7 @@ type rootOptions struct {
 	logger       *logging.Logger
 
 	// Testing hooks
+	configPathEnv      func(string) string
 	exitFunc           func(int)
 	isTerminal         func(int) bool
 	termGetSize        func(int) (int, int, error)
@@ -133,6 +134,10 @@ func defaultOptions() rootOptions {
 
 func (o *rootOptions) loadConfigs(cmd *cobra.Command) (config.ToolsConfig, *config.CDERunConfig, []string, []string, error) {
 	o.logger.Trace("Loading configurations...")
+	getenv := o.configPathEnv
+	if getenv == nil {
+		getenv = o.fs.Getenv
+	}
 
 	// Determine CDERun config path
 	cderunPath := ""
@@ -140,7 +145,7 @@ func (o *rootOptions) loadConfigs(cmd *cobra.Command) (config.ToolsConfig, *conf
 		cderunPath = o.cderunConfig
 	} else if cmd.Flags().Changed("config") {
 		cderunPath = o.config
-	} else if env := o.fs.Getenv("CDERUN_CONFIG"); env != "" {
+	} else if env := getenv("CDERUN_CONFIG"); env != "" {
 		cderunPath = env
 	}
 
@@ -165,7 +170,7 @@ func (o *rootOptions) loadConfigs(cmd *cobra.Command) (config.ToolsConfig, *conf
 		toolsPath = o.cderunToolConfig
 	} else if cmd.Flags().Changed("tool-config") {
 		toolsPath = o.toolConfig
-	} else if env := o.fs.Getenv("CDERUN_TOOL_CONFIG"); env != "" {
+	} else if env := getenv("CDERUN_TOOL_CONFIG"); env != "" {
 		toolsPath = env
 	}
 
