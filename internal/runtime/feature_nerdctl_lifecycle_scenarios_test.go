@@ -277,18 +277,29 @@ esac
 
 	t.Run("AttachContainer with nil ready channel", func(t *testing.T) {
 		var stdout bytes.Buffer
-		attachErr := rt.AttachContainer(ctx, "c123", false, nil, &stdout, nil, nil)
+		attachErr := rt.AttachContainer(ctx, "c123", true, nil, &stdout, nil, nil)
 		assert.NoError(t, attachErr)
 	})
 
-	t.Run("AttachContainer startup failure on missing binary", func(t *testing.T) {
+	t.Run("Attached startup failure on missing binary", func(t *testing.T) {
 		missingRt, err := NewNerdctlRuntime("/sock", WithNerdctlExecPath(filepath.Join(tmpDir, "missing-bin")))
 		require.NoError(t, err)
 
+		attachCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
 		ready := make(chan struct{})
-		attachErr := missingRt.AttachContainer(ctx, "c123", false, nil, nil, nil, ready)
-		require.Error(t, attachErr)
-		assert.Contains(t, attachErr.Error(), "nerdctl attach start failed")
+		attachDone := make(chan error, 1)
+		go func() {
+			attachDone <- missingRt.AttachContainer(attachCtx, "c123", false, nil, nil, nil, ready)
+		}()
+		select {
+		case <-ready:
+		case <-attachCtx.Done():
+			t.Fatal("attachment did not become ready before startup")
+		}
+		require.ErrorContains(t, missingRt.StartContainer(attachCtx, "c123"), "nerdctl start --attach failed")
+		require.ErrorContains(t, <-attachDone, "nerdctl start --attach failed")
+		require.NoError(t, missingRt.Close())
 	})
 
 	t.Run("StartContainer failure reporting combined output", func(t *testing.T) {

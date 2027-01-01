@@ -13,6 +13,7 @@
 | `runtime_inprocess_test.go` | インプロセス実行 + 実ランタイム | 実コンテナを使った動作検証 |
 | `scenario_test.go` | CLI 経由 + 実ランタイム | コマンド実行、マウント、ビルド済みバイナリでのネスト実行 |
 | `scenario_device_test.go` | CLI 経由 + 実ランタイム | デバイスマウントとパイプで渡した標準入力 |
+| `scenario_nerdctl_streams_test.go` | CLI 経由 + 実 nerdctl | 非対話の標準出力・標準エラー・終了コード。直接実行と Control Socket 経由の両方を確認 |
 | `feature_runtime_live_conformance_test.go` | 実ソケット + 実ランタイム | イメージ取得とコンテナのライフサイクル |
 
 ## 実行方法
@@ -70,11 +71,12 @@ CI と `make test-runtime` は同じ [スクリプト](../../scripts/test-runtim
 
 現在の CI（[`ci.yaml`](../../.github/workflows/ci.yaml)）で実行されているランタイムテストは以下のとおり。
 
-- 3つのジョブは GitHub ホストの Ubuntu 24.04 VM 上のランタイムとソケットを使用する。フォークからの PR では、ランタイムのソケットを未信頼のコードに公開しないようにジョブをスキップする。
+- ランタイムジョブは GitHub ホストの Ubuntu 24.04 VM 上のランタイムとソケットを使用する。フォークからの PR では、ランタイムのソケットを未信頼のコードに公開しないようにジョブをスキップする。
 - Docker は短い一時パスを使い、テスト前にデーモンからバインドマウントできることを確認する。
 - Podman は rootless サービスを起動し、ソケット経由で API が応答してからテストを開始する。
-- containerd は専用の状態ディレクトリで起動し、`/run/cderun-containerd/containerd.sock` へのアクセスを ACL で許可する。
+- `runtime-test-containerd-api` と `runtime-test-nerdctl-cli` は同じセットアップを使い、別々のジョブとして実行する。各ジョブは専用の状態ディレクトリで containerd を起動し、`/run/cderun-containerd/containerd.sock` へのアクセスを ACL で許可する。
   テストバイナリは `sudo` で実行する。containerd クライアントがイメージのユーザー情報を解決する際にローカルでスナップショットをマウントするため。
+  API ジョブは共通ライフサイクルと CLI E2E を実行する。CLI ジョブは実 `nerdctl` をインストールし、非対話起動の回帰テストを実行する。片方が失敗しても他方は続行する。
 
 なお、複数の Docker バージョンを DinD でマトリックス検証する構成は、コスト対効果の観点から採用しない（cderun は Docker API の安定した部分のみを使用しており、バージョン間差異のリスクが小さいため）。
 

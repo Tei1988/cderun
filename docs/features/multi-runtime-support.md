@@ -35,7 +35,7 @@
 ### 4. nerdctl (CLI-Based Engine)
 
 - **Status**: Production-ready when configured with a containerd socket. Without an explicit socket, the resolver passes `/run/containerd/containerd.sock` to nerdctl as `--address`.
-- **Communication Protocol**: Interacts via the `nerdctl` CLI binary (`exec.Command`), executing subcommands like `nerdctl container create`, `start`, `wait`, `rm`, `attach`, `kill`, and `inspect`.
+- **Communication Protocol**: Interacts via the `nerdctl` CLI binary (`exec.Command`), executing subcommands like `nerdctl container create`, `start`, `wait`, `rm`, `attach`, `kill`, and `inspect`. For executions without stdin or a TTY, cderun connects stdout and stderr to `nerdctl start --attach`. This applies to direct execution and execution delegated through the Control Socket.
 - **Argument Injection Defense Architecture (CWE-88)**:
   CLI-based execution presents argument injection risks if user or nested parameters (such as `Image`, `Command`, or `Env`) contain flag-like strings (e.g., `--privileged`). `nerdctl` adapter implements a 3-layer security defense via `CLIArgBuilder`:
   1. **Positional Boundary Separation**: Inserts `--` before the trailing positional block (`<image> <cmd> <args...>`), ensuring the underlying CLI parser (Cobra/pflag) interprets them as literal arguments.
